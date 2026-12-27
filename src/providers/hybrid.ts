@@ -1,4 +1,4 @@
-﻿import { IAreaProvider, IItemListProvider, ISongProvider } from './base';
+import { IAreaProvider, IItemListProvider, ISongProvider } from './base';
 import { LocalProvider } from './local';
 import { LXNSProvider } from './lxns';
 import type { MaimaiClient } from '../maimai';
@@ -42,7 +42,7 @@ export class HybridProvider implements ISongProvider, IItemListProvider, IAreaPr
   }
 
   async get_trophies(client: MaimaiClient): Promise<Record<number, PlayerTrophy>> {
-    return await this.provider_local.get_trophies(client);
+    return await this.provider_lxns.get_trophies(client);
   }
 
   async get_areas(lang: string, client: MaimaiClient): Promise<Record<string, Area>> {

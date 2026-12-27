@@ -3,9 +3,9 @@ import { LRUCache } from 'lru-cache';
 export class SimpleMemoryCache {
   private cache: LRUCache<string, any>;
 
-  constructor() {
+  constructor(max: number = 50000) {
     this.cache = new LRUCache({
-      max: 50000,
+      max,
     });
   }
 
@@ -21,12 +21,12 @@ export class SimpleMemoryCache {
 
   async set(key: any, value: any, ttl?: number, namespace?: string): Promise<void> {
     const k = this._key(key, namespace);
-    this.cache.set(k, value, ttl ? { ttl: ttl * 1000 } : undefined);
+    this.cache.set(k, value, ttl !== undefined && ttl > 0 ? { ttl: ttl * 1000 } : undefined);
   }
 
-  async multi_set(items: Iterable<[any, any]>, namespace?: string): Promise<void> {
+  async multi_set(items: Iterable<[any, any]>, namespace?: string, ttl?: number): Promise<void> {
     for (const [key, value] of items) {
-      await this.set(key, value, undefined, namespace);
+      await this.set(key, value, ttl, namespace);
     }
   }
 
@@ -37,5 +37,14 @@ export class SimpleMemoryCache {
       if (val !== undefined) results.push(val);
     }
     return results;
+  }
+
+  async clear_namespace(namespace: string): Promise<void> {
+    const prefix = `${namespace}:`;
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cache.delete(key);
+      }
+    }
   }
 }

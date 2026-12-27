@@ -1,5 +1,19 @@
-﻿import { Score, PlayerIdentifier, Player, Song, Area, CurveObject, PlayerRegion, PlayerChara, PlayerFrame, PlayerIcon, PlayerNamePlate, PlayerPartner, PlayerTrophy } from '../models';
-import { SongType, LevelIndex } from '../enums';
+import {
+  Score,
+  PlayerIdentifier,
+  Player,
+  Song,
+  Area,
+  CurveObject,
+  PlayerRegion,
+  PlayerChara,
+  PlayerFrame,
+  PlayerIcon,
+  PlayerNamePlate,
+  PlayerPartner,
+  PlayerTrophy,
+} from '../models';
+import { normalizeSongId } from '../enums';
 import type { MaimaiClient } from '../maimai';
 
 export abstract class IProvider {
@@ -21,7 +35,7 @@ export abstract class IPlayerProvider extends IProvider {
 export abstract class IScoreProvider extends IProvider {
   async get_scores_one(identifier: PlayerIdentifier, song: Song, client: MaimaiClient): Promise<Score[]> {
     const scores = await this.get_scores_all(identifier, client);
-    return scores.filter(score => (score.id % 10000) === song.id);
+    return scores.filter(score => normalizeSongId(score.id, score.type) === song.id);
   }
 
   async get_scores_best(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
@@ -32,11 +46,11 @@ export abstract class IScoreProvider extends IProvider {
 }
 
 export abstract class IScoreUpdateProvider extends IProvider {
-  abstract update_scores(identifier: PlayerIdentifier, scores: Iterable<Score>, client: MaimaiClient): Promise<void>;
+  abstract update_scores(identifier: PlayerIdentifier, scores: Iterable<Score>, client: MaimaiClient): Promise<any>;
 }
 
 export abstract class ICurveProvider extends IProvider {
-  abstract get_curves(client: MaimaiClient): Promise<Record<string, CurveObject[]>>;
+  abstract get_curves(client: MaimaiClient): Promise<Record<string, (CurveObject | undefined)[]>>;
 }
 
 export abstract class IRegionProvider extends IProvider {
