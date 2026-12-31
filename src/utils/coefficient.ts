@@ -1,3 +1,5 @@
+import { FCType } from "../enums";
+
 const SCORE_COEFFICIENT_TABLE: [number, number, string][] = [
   [0, 0, "d"],
   [10, 1.6, "d"],
@@ -29,20 +31,31 @@ export class ScoreCoefficient {
   public c: number = 0;
   public min: number = 0;
   public a: number;
+  public fc?: FCType;
 
-  constructor(achievements: number) {
+  constructor(achievements: number, fc?: FCType) {
     this.a = achievements;
+    this.fc = fc;
     for (let i = 0; i < SCORE_COEFFICIENT_TABLE.length; i++) {
       if (i === SCORE_COEFFICIENT_TABLE.length - 1 || achievements < SCORE_COEFFICIENT_TABLE[i + 1][0]) {
-        this.r = SCORE_COEFFICIENT_TABLE[i][2] as string;
-        this.c = SCORE_COEFFICIENT_TABLE[i][1] as number;
-        this.min = SCORE_COEFFICIENT_TABLE[i][0] as number;
+        this.r = SCORE_COEFFICIENT_TABLE[i][2];
+        this.c = SCORE_COEFFICIENT_TABLE[i][1];
+        this.min = SCORE_COEFFICIENT_TABLE[i][0];
         return;
       }
     }
   }
 
-  ra(ds: number): number {
-    return Math.floor(this.c * ds * Math.min(100.5, this.a) / 100);
+  /**
+   * Calculate single-chart DX Rating.
+   * Since maimai DX CiRCLE, SSS+ with AP / AP+ grants an additional +1 bonus.
+   */
+  ra(ds: number, isAp?: boolean): number {
+    let rating = Math.floor((this.c * ds * Math.min(100.5, this.a)) / 100);
+    const hasAp = isAp ?? (this.fc === FCType.AP || this.fc === FCType.APP);
+    if (this.r === "sssp" && hasAp) {
+      rating += 1;
+    }
+    return rating;
   }
 }

@@ -1,54 +1,161 @@
-import { ICurveProvider, IPlayerProvider, IScoreProvider, IScoreUpdateProvider, ISongProvider } from './base';
-import { PlayerIdentifier, Score, Song, DivingFishPlayer, SongDifficulties, SongDifficulty, BuddyNotes, SongDifficultyUtage, CurveObject } from '../models';
-import { SongType, LevelIndex, FCType, FSType, RateType } from '../enums';
+import {
+  ICurveProvider,
+  IPlayerProvider,
+  IScoreProvider,
+  IScoreUpdateProvider,
+  ISongProvider,
+} from './base';
+import {
+  PlayerIdentifier,
+  Score,
+  Song,
+  DivingFishPlayer,
+  SongDifficulty,
+  BuddyNotes,
+  SongDifficultyUtage,
+  CurveObject,
+  DivingFishProfile,
+  DivingFishRankingEntry,
+} from '../models';
+import {
+  SongType,
+  FCType,
+  FSType,
+  RateType,
+  name_to_genre,
+  divingfish_to_version,
+  normalizeSongId,
+} from '../enums';
 import type { MaimaiClient, MaimaiSongs } from '../maimai';
-import { MaimaiJsError, InvalidPlayerIdentifierError, PrivacyLimitationError, InvalidDeveloperTokenError, InvalidJsonError } from '../exceptions';
-import { name_to_genre, divingfish_to_version } from '../enums';
+import {
+  MaimaiJsError,
+  InvalidPlayerIdentifierError,
+  PrivacyLimitationError,
+  InvalidDeveloperTokenError,
+  InvalidTokenError,
+  InvalidJsonError,
+  RateLimitError,
+  DeprecatedEndpointError,
+} from '../exceptions';
+import { extractCookiesFromSetCookie, safeReadJson } from '../utils/http';
 
-export class DivingFishProvider implements ISongProvider, IPlayerProvider, IScoreProvider, IScoreUpdateProvider, ICurveProvider {
+export interface DivingFishRecordsFilter {
+  version?: string;
+  plate?: string;
+  level_index?: number;
+  type?: 'SD' | 'DX';
+  [key: string]: string | number | undefined;
+}
+
+export class DivingFishProvider
+  implements ISongProvider, IPlayerProvider, IScoreProvider, IScoreUpdateProvider, ICurveProvider
+{
   developer_token?: string;
+  access_token?: string;
   base_url = "https://www.diving-fish.com/api/maimaidxprober/";
+  oauth_base_url = "https://auth.diving-fish.com/";
 
-  constructor(developer_token?: string) {
-    this.developer_token = developer_token;
+  private _musicDataEtag?: string;
+  private _musicDataCache?: Song[];
+  private _chartStatsEtag?: string;
+  private _chartStatsCache?: Record<string, (CurveObject | undefined)[]>;
+
+  constructor(options?: string | { developer_token?: string; access_token?: string }) {
+    if (typeof options === 'string') {
+      this.developer_token = options;
+    } else if (options) {
+      this.developer_token = options.developer_token;
+      this.access_token = options.access_token;
+    }
   }
 
   get headers(): Record<string, string> {
     if (!this.developer_token) {
       throw new InvalidDeveloperTokenError("Developer token is not provided.");
     }
-    return { "developer-token": this.developer_token };
+    return { "Developer-Token": this.developer_token };
   }
 
   _hash(): string {
     return 'divingfish';
   }
 
+  static coverUrl(songId: number): string {
+    return `https://www.diving-fish.com/covers/${String(songId).padStart(5, '0')}.png`;
+  }
+
+  private _fetchGet(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
+    return (client as any)._client?.get
+      ? (client as any)._client.get(url, options)
+      : fetch(url, options);
+  }
+
+  private _fetchPost(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
+    return (client as any)._client?.post
+      ? (client as any)._client.post(url, options)
+      : fetch(url, { method: 'POST', ...options });
+  }
+
+  private _fetchDelete(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
+    return (client as any)._client?.delete
+      ? (client as any)._client.delete(url, options)
+      : fetch(url, { method: 'DELETE', ...options });
+  }
+
+  private _resolveBearerToken(identifier?: PlayerIdentifier): string | undefined {
+    if (identifier?.access_token && identifier.access_token.trim().length > 0) {
+      return identifier.access_token.trim();
+    }
+    if (identifier?.auth_type === 'oauth' && typeof identifier.credentials === 'string' && identifier.credentials.trim().length > 0) {
+      return identifier.credentials.trim();
+    }
+    if (this.access_token && this.access_token.trim().length > 0) {
+      return this.access_token.trim();
+    }
+    return undefined;
+  }
+
+  private async _loginForCookie(username: string, password: string, client: MaimaiClient): Promise<string> {
+    const login_resp = await this._fetchPost(client, this.base_url + "login", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    await this._check_response_player(login_resp);
+    const cookie = extractCookiesFromSetCookie(login_resp.headers.get("set-cookie"), ["jwt_token"]);
+    if (!cookie) {
+      // Fallback: extract any name=value pairs if cookie name changed
+      return extractCookiesFromSetCookie(login_resp.headers.get("set-cookie"));
+    }
+    return cookie;
+  }
+
   static _deser_song(song: any): Song {
+    const rawId = parseInt(song.id, 10);
     return new Song({
-      id: parseInt(song.id, 10) % 10000,
-      title: parseInt(song.id, 10) !== 383 ? song.basic_info.title : "Link",
+      id: normalizeSongId(rawId),
+      title: rawId !== 383 ? song.basic_info.title : "Link",
       artist: song.basic_info.artist,
-      genre: name_to_genre[song.basic_info.genre],
+      genre: name_to_genre[song.basic_info.genre] ?? song.basic_info.genre,
       bpm: song.basic_info.bpm,
       map: undefined,
       rights: undefined,
       aliases: undefined,
       version: divingfish_to_version[song.basic_info.from],
       disabled: false,
-      difficulties: { standard: [], dx: [], utage: [] }
+      difficulties: { standard: [], dx: [], utage: [] },
     });
   }
 
   static _deser_diffs(song: any): SongDifficulty[] {
     const song_id = parseInt(song.id, 10);
-    const song_type = (SongType as any)[SongType.fromId(song.id.toString()).toUpperCase()];
+    const song_type = SongType.fromId(song_id);
     const diffs: SongDifficulty[] = [];
 
     if (song_type === SongType.STANDARD || song_type === SongType.DX) {
       for (let idx = 0; idx < song.charts.length; idx++) {
         const chart = song.charts[idx];
-        let touch_num = 0, break_num = 0;
+        let touch_num = 0;
+        let break_num = 0;
         if (song_type === SongType.DX) {
           touch_num = chart.notes[3] || 0;
           break_num = chart.notes[4] || 0;
@@ -56,68 +163,84 @@ export class DivingFishProvider implements ISongProvider, IPlayerProvider, IScor
           break_num = chart.notes[3] || 0;
         }
 
-        diffs.push(new SongDifficulty({
-          type: song_type,
-          level: song.level[idx],
-          level_value: song.ds[idx],
-          level_index: idx,
-          note_designer: chart.charter,
-          version: divingfish_to_version[song.basic_info.from],
-          tap_num: chart.notes[0],
-          hold_num: chart.notes[1],
-          slide_num: chart.notes[2],
-          touch_num: touch_num,
-          break_num: break_num,
-          curve: undefined,
-        }));
+        diffs.push(
+          new SongDifficulty({
+            type: song_type,
+            level: song.level[idx],
+            level_value: song.ds[idx],
+            level_index: idx,
+            note_designer: chart.charter,
+            version: divingfish_to_version[song.basic_info.from],
+            tap_num: chart.notes[0] || 0,
+            hold_num: chart.notes[1] || 0,
+            slide_num: chart.notes[2] || 0,
+            touch_num,
+            break_num,
+            curve: undefined,
+          })
+        );
       }
     } else if (song_type === SongType.UTAGE && song.charts.length > 0) {
       const first_diff = song.charts[0];
       const second_diff = song.charts.length > 1 ? song.charts[1] : null;
       let buddy_notes: BuddyNotes | undefined;
-      
+
       if (second_diff) {
         buddy_notes = {
-          left_tap_num: first_diff.notes[0],
-          left_hold_num: first_diff.notes[1],
-          left_slide_num: first_diff.notes[2],
-          left_touch_num: first_diff.notes[3],
+          left_tap_num: first_diff.notes[0] || 0,
+          left_hold_num: first_diff.notes[1] || 0,
+          left_slide_num: first_diff.notes[2] || 0,
+          left_touch_num: first_diff.notes[3] || 0,
           left_break_num: first_diff.notes[4] || 0,
-          right_tap_num: second_diff.notes[0],
-          right_hold_num: second_diff.notes[1],
-          right_slide_num: second_diff.notes[2],
-          right_touch_num: second_diff.notes[3],
+          right_tap_num: second_diff.notes[0] || 0,
+          right_hold_num: second_diff.notes[1] || 0,
+          right_slide_num: second_diff.notes[2] || 0,
+          right_touch_num: second_diff.notes[3] || 0,
           right_break_num: second_diff.notes[4] || 0,
         };
       }
 
-      diffs.push(new SongDifficultyUtage({
-        diff_id: song_id,
-        kanji: song.basic_info.title.substring(1, 2),
-        description: "LET'S PARTY!",
-        is_buddy: song.charts.length === 2,
-        type: song_type,
-        level: song.level[0],
-        level_value: song.ds[0],
-        level_index: 0,
-        note_designer: first_diff.charter,
-        version: divingfish_to_version[song.basic_info.from],
-        tap_num: first_diff.notes[0] + (second_diff ? second_diff.notes[0] : 0),
-        hold_num: first_diff.notes[1] + (second_diff ? second_diff.notes[1] : 0),
-        slide_num: first_diff.notes[2] + (second_diff ? second_diff.notes[2] : 0),
-        touch_num: first_diff.notes[3] + (second_diff ? second_diff.notes[3] : 0),
-        break_num: (first_diff.notes[4] || 0) + (second_diff ? (second_diff.notes[4] || 0) : 0),
-        buddy_notes: buddy_notes,
-        curve: undefined,
-      }));
+      const rawTitle: string = song.basic_info?.title || "";
+      const kanjiMatch = rawTitle.match(/^\[([^\]]+)\]/);
+
+      diffs.push(
+        new SongDifficultyUtage({
+          diff_id: song_id,
+          kanji: kanjiMatch ? kanjiMatch[1] : rawTitle.substring(1, 2),
+          description: "LET'S PARTY!",
+          is_buddy: song.charts.length === 2,
+          type: song_type,
+          level: song.level[0],
+          level_value: song.ds[0],
+          level_index: 0,
+          note_designer: first_diff.charter,
+          version: divingfish_to_version[song.basic_info.from],
+          tap_num: (first_diff.notes[0] || 0) + (second_diff ? second_diff.notes[0] || 0 : 0),
+          hold_num: (first_diff.notes[1] || 0) + (second_diff ? second_diff.notes[1] || 0 : 0),
+          slide_num: (first_diff.notes[2] || 0) + (second_diff ? second_diff.notes[2] || 0 : 0),
+          touch_num: (first_diff.notes[3] || 0) + (second_diff ? second_diff.notes[3] || 0 : 0),
+          break_num: (first_diff.notes[4] || 0) + (second_diff ? second_diff.notes[4] || 0 : 0),
+          buddy_notes,
+          curve: undefined,
+        })
+      );
     }
     return diffs;
   }
 
   static _deser_score(score: any): Score | undefined {
     if (!score || typeof score !== 'object') return undefined;
+    const rawSongId = score.song_id ?? score.id;
+    const songId = typeof rawSongId === 'number' ? rawSongId : parseInt(rawSongId, 10);
+    const songType = SongType.fromId(songId);
+    const rate =
+      typeof score.rate === 'string' && score.rate.length > 0
+        ? (RateType as any)[score.rate.toUpperCase()]
+        : undefined;
+
     return new Score({
-      id: score.song_id > 100000 ? score.song_id : score.song_id % 10000,
+      id: normalizeSongId(songId, songType),
+      song_name: score.title,
       level: score.level,
       level_index: score.level_index,
       achievements: score.achievements,
@@ -127,95 +250,155 @@ export class DivingFishProvider implements ISongProvider, IPlayerProvider, IScor
       dx_rating: score.ra,
       play_count: undefined,
       play_time: undefined,
-      rate: (RateType as any)[score.rate.toUpperCase()],
-      type: (SongType as any)[SongType.fromId(score.song_id.toString()).toUpperCase()],
+      rate,
+      type: songType,
     });
   }
 
   static async _ser_score(score: Score, songs: MaimaiSongs): Promise<any> {
-    const song = await songs.by_id(score.id % 10000);
-    if (song) {
-      let song_title = score.id === 383 ? "Link(CoF)" : song.title;
-      if (score.type === SongType.UTAGE) {
-        const diff = song.get_difficulty(score.type, score.id) as SongDifficultyUtage;
-        if (diff) song_title = `[${diff.kanji}]${song_title}`;
+    const song = await songs.by_id(normalizeSongId(score.id, score.type));
+    if (!song) return null;
+
+    let song_title = song.id === 383 ? "Link(CoF)" : song.title;
+    if (score.type === SongType.UTAGE) {
+      const diff = song.get_difficulty(score.type, score.id) as SongDifficultyUtage | undefined;
+      if (diff && !song_title.startsWith('[')) {
+        song_title = `[${diff.kanji}]${song_title}`;
       }
-      return {
-        title: song_title,
-        level_index: score.level_index as number,
-        achievements: score.achievements,
-        fc: score.fc !== undefined ? FCType[score.fc].toLowerCase() : null,
-        fs: score.fs !== undefined ? FSType[score.fs].toLowerCase() : null,
-        dxScore: score.dx_score,
-        type: score.type === SongType.STANDARD ? "SD" : score.type === SongType.DX ? "DX" : "UTAGE",
-      };
     }
-    return null;
+
+    return {
+      title: song_title,
+      level_index: score.level_index as number,
+      achievements: score.achievements,
+      fc: score.fc !== undefined ? FCType[score.fc].toLowerCase() : "",
+      fs: score.fs !== undefined ? FSType[score.fs].toLowerCase() : "",
+      dxScore: score.dx_score,
+      type: score.type === SongType.STANDARD ? "SD" : score.type === SongType.DX ? "DX" : "UTAGE",
+    };
   }
 
   static _deser_curve(chart: any): CurveObject {
+    const rateValues = Object.values(RateType).filter((v): v is number => typeof v === 'number');
+    const fcValues = Object.values(FCType).filter((v): v is number => typeof v === 'number');
+
+    const rate_sample_size: Record<number, number> = {};
+    if (Array.isArray(chart.dist)) {
+      rateValues.forEach((val, idx) => {
+        rate_sample_size[val] = chart.dist[13 - idx];
+      });
+    }
+
+    const fc_sample_size: Record<number, number> = {};
+    if (Array.isArray(chart.fc_dist)) {
+      // fc_dist is [none, fc, fcp, ap, app]; FCType numeric values are [APP=0, AP=1, FCP=2, FC=3]
+      fcValues.forEach((val, idx) => {
+        fc_sample_size[val] = chart.fc_dist[4 - idx];
+      });
+    }
+
     return {
       sample_size: parseInt(chart.cnt, 10),
       fit_level_value: chart.fit_diff,
       avg_achievements: chart.avg,
       stdev_achievements: chart.std_dev,
       avg_dx_score: chart.avg_dx,
-      rate_sample_size: Object.values(RateType).reduce((acc: any, val: any, i: number) => {
-        if (typeof val === 'number') acc[val] = chart.dist[13 - i];
-        return acc;
-      }, {}),
-      fc_sample_size: Object.values(FCType).reduce((acc: any, val: any, i: number) => {
-        if (typeof val === 'number') acc[val] = chart.dist[4 - i];
-        return acc;
-      }, {})
+      rate_sample_size,
+      fc_sample_size,
     };
   }
 
   async _check_response_player(resp: Response): Promise<any> {
-    try {
-      const resp_json = await resp.json();
-      if ([400, 401].includes(resp.status)) throw new InvalidPlayerIdentifierError(resp_json.message);
-      if (resp.status === 403) throw new PrivacyLimitationError(resp_json.message);
-      if (resp_json.msg && ["请先联系水鱼申请开发者token", "开发者token有误", "开发者token被禁用"].includes(resp_json.msg)) {
-        throw new InvalidDeveloperTokenError(resp_json.msg);
-      }
-      if (resp_json.message && ["导入token有误", "尚未登录", "会话过期"].includes(resp_json.message)) {
-        throw new InvalidPlayerIdentifierError(resp_json.message);
-      }
-      if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`);
-      return resp_json;
-    } catch (exc) {
-      if (exc instanceof MaimaiJsError) throw exc;
-      throw new InvalidJsonError();
+    const { text, json: resp_json } = await safeReadJson(resp);
+
+    if (resp.status === 410) {
+      throw new DeprecatedEndpointError(
+        resp_json?.message || resp_json?.msg || "This Diving-Fish endpoint has been retired (410 Gone). Migrate to OAuth Bearer endpoints.",
+        410
+      );
     }
+    if (resp.status === 429) {
+      throw new RateLimitError(resp_json?.message || resp_json?.msg || "Diving-Fish rate limit / quota exceeded", 429);
+    }
+
+    if (resp_json === null) {
+      if (!resp.ok) {
+        throw new MaimaiJsError(text || `HTTP Error ${resp.status}`, resp.status);
+      }
+      throw new InvalidJsonError(text || `Invalid JSON response (HTTP ${resp.status})`, resp.status);
+    }
+
+    const errMsg: string | undefined = resp_json.message ?? resp_json.msg;
+
+    if (errMsg && ["请先联系水鱼申请开发者token", "开发者token有误", "开发者token被禁用"].includes(errMsg)) {
+      throw new InvalidDeveloperTokenError(errMsg, resp.status);
+    }
+    if (errMsg && ["导入token有误", "尚未登录", "会话过期"].includes(errMsg)) {
+      throw new InvalidTokenError(errMsg, resp.status);
+    }
+    if (resp.status === 401) {
+      throw new InvalidTokenError(errMsg || "Unauthorized (invalid or expired token)", 401);
+    }
+    if (resp.status === 403) {
+      throw new PrivacyLimitationError(errMsg || "Forbidden (privacy setting, missing scope, or user agreement required)", 403);
+    }
+    if (resp.status === 400) {
+      throw new InvalidPlayerIdentifierError(errMsg || "Bad request or user does not exist", 400);
+    }
+    if (!resp.ok) {
+      throw new MaimaiJsError(errMsg || `HTTP Error ${resp.status}`, resp.status);
+    }
+    return resp_json;
   }
 
   async get_songs(client: MaimaiClient): Promise<Song[]> {
-    const fetchFn = (client as any)._client?.get ? (u: string, o?: any) => (client as any)._client.get(u, o) : (u: string, o?: any) => fetch(u, o);
-    const resp = await fetchFn(this.base_url + "music_data", {});
-    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`);
-    const resp_json = await resp.json();
-    
+    const reqHeaders: Record<string, string> = {};
+    if (this._musicDataEtag && this._musicDataCache) {
+      reqHeaders["If-None-Match"] = this._musicDataEtag;
+    }
+
+    const resp = await this._fetchGet(client, this.base_url + "music_data", { headers: reqHeaders });
+    if (resp.status === 304 && this._musicDataCache) {
+      return this._musicDataCache;
+    }
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+
+    const { text, json: resp_json } = await safeReadJson(resp);
+    if (!Array.isArray(resp_json)) {
+      throw new InvalidJsonError(text || "Invalid music_data response", resp.status);
+    }
+
     const songs_unique: Record<number, Song> = {};
     for (const song of resp_json) {
-      const song_key = parseInt(song.id, 10) % 10000;
-      const song_type_str = SongType.fromId(song.id.toString()).toUpperCase();
-      const song_type = (SongType as any)[song_type_str];
+      const rawId = parseInt(song.id, 10);
+      const song_type = SongType.fromId(rawId);
+      const song_key = normalizeSongId(rawId, song_type);
 
       if (!songs_unique[song_key]) {
         songs_unique[song_key] = DivingFishProvider._deser_song(song);
       }
-      const difficulties = (songs_unique[song_key].difficulties as any)[song_type_str.toLowerCase()];
+      const difficulties = (songs_unique[song_key].difficulties as any)[song_type];
       if (difficulties) difficulties.push(...DivingFishProvider._deser_diffs(song));
     }
-    return Object.values(songs_unique);
+
+    const result = Object.values(songs_unique);
+    const etag = resp.headers.get("etag");
+    if (etag) {
+      this._musicDataEtag = etag;
+      this._musicDataCache = result;
+    }
+    return result;
   }
 
   async get_player(identifier: PlayerIdentifier, client: MaimaiClient): Promise<DivingFishPlayer> {
-    const fetchFnPost = (client as any)._client?.post ? (u: string, o?: any) => (client as any)._client.post(u, o) : (u: string, o?: any) => fetch(u, { method: 'POST', ...o });
-    const resp = await fetchFnPost(this.base_url + "query/player", {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(identifier._as_diving_fish())
+    const bearer = this._resolveBearerToken(identifier);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
+
+    const body = bearer ? {} : identifier._as_diving_fish();
+    const resp = await this._fetchPost(client, this.base_url + "query/player", {
+      headers,
+      body: JSON.stringify(body),
     });
     const resp_json = await this._check_response_player(resp);
     return new DivingFishPlayer({
@@ -227,52 +410,89 @@ export class DivingFishProvider implements ISongProvider, IPlayerProvider, IScor
     });
   }
 
-  async get_scores_all(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
-    const fetchFnGet = (client as any)._client?.get ? (u: string, o?: any) => (client as any)._client.get(u, o) : (u: string, o?: any) => fetch(u, o);
-    const fetchFnPost = (client as any)._client?.post ? (u: string, o?: any) => (client as any)._client.post(u, o) : (u: string, o?: any) => fetch(u, { method: 'POST', ...o });
-
+  async get_scores_all(
+    identifier: PlayerIdentifier,
+    client: MaimaiClient,
+    filters?: DivingFishRecordsFilter
+  ): Promise<Score[]> {
+    const bearer = this._resolveBearerToken(identifier);
     let resp: Response;
-    if (identifier.username && identifier.credentials) {
-      const login_json = { username: identifier.username, password: identifier.credentials };
-      const login_resp = await fetchFnPost("https://www.diving-fish.com/api/maimaidxprober/login", {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(login_json)
+
+    if (bearer) {
+      const params = new URLSearchParams();
+      if (filters) {
+        for (const [k, v] of Object.entries(filters)) {
+          if (v !== undefined) params.set(k, String(v));
+        }
+      }
+      const qs = params.toString();
+      resp = await this._fetchGet(client, this.base_url + `player/records${qs ? `?${qs}` : ""}`, {
+        headers: { Authorization: `Bearer ${bearer}` },
       });
-      await this._check_response_player(login_resp);
-      const setCookie = login_resp.headers.get("set-cookie") || "";
-      resp = await fetchFnGet(this.base_url + "player/records", { headers: { "Cookie": setCookie } });
-    } else if (!identifier.username && identifier.credentials && typeof identifier.credentials === 'string') {
-      resp = await fetchFnGet(this.base_url + "player/records", { headers: { "Import-Token": identifier.credentials } });
+    } else if (identifier.username && typeof identifier.credentials === 'string') {
+      const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+      resp = await this._fetchGet(client, this.base_url + "player/records", {
+        headers: { Cookie: cookie },
+      });
+    } else if (!identifier.username && typeof identifier.credentials === 'string') {
+      resp = await this._fetchGet(client, this.base_url + "player/records", {
+        headers: { "Import-Token": identifier.credentials },
+      });
     } else {
+      // Legacy Developer-Token path (retiring 2027-01-01 -> 410 Gone)
       const params = new URLSearchParams(identifier._as_diving_fish() as any).toString();
-      resp = await fetchFnGet(this.base_url + "dev/player/records?" + params, { headers: this.headers });
+      resp = await this._fetchGet(client, this.base_url + "dev/player/records?" + params, {
+        headers: this.headers,
+      });
     }
+
     const resp_json = await this._check_response_player(resp);
-    return resp_json.records.map((s: any) => DivingFishProvider._deser_score(s)).filter((s: any) => s) as Score[];
+    return (resp_json.records || [])
+      .map((s: any) => DivingFishProvider._deser_score(s))
+      .filter((s: any): s is Score => Boolean(s));
   }
 
   async get_scores_best(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
-    const fetchFnPost = (client as any)._client?.post ? (u: string, o?: any) => (client as any)._client.post(u, o) : (u: string, o?: any) => fetch(u, { method: 'POST', ...o });
-    const resp = await fetchFnPost(this.base_url + "query/player", {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ b50: true, ...identifier._as_diving_fish() })
+    const bearer = this._resolveBearerToken(identifier);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
+
+    const body = bearer ? { b50: true } : { b50: true, ...identifier._as_diving_fish() };
+    const resp = await this._fetchPost(client, this.base_url + "query/player", {
+      headers,
+      body: JSON.stringify(body),
     });
     const resp_json = await this._check_response_player(resp);
-    return [...resp_json.charts.sd, ...resp_json.charts.dx]
+    return [...(resp_json.charts?.sd || []), ...(resp_json.charts?.dx || [])]
       .map((s: any) => DivingFishProvider._deser_score(s))
-      .filter((s: any) => s) as Score[];
+      .filter((s: any): s is Score => Boolean(s));
   }
 
   async get_scores_one(identifier: PlayerIdentifier, song: Song, client: MaimaiClient): Promise<Score[]> {
-    const fetchFnPost = (client as any)._client?.post ? (u: string, o?: any) => (client as any)._client.post(u, o) : (u: string, o?: any) => fetch(u, { method: 'POST', ...o });
     const music_id = Array.from(song.get_divingfish_ids());
-    const resp = await fetchFnPost(this.base_url + "dev/player/record", {
-      headers: { ...this.headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ music_id, ...identifier._as_diving_fish() })
-    });
+    const bearer = this._resolveBearerToken(identifier);
+
+    let resp: Response;
+    if (bearer) {
+      resp = await this._fetchPost(client, this.base_url + "player/record", {
+        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ music_id }),
+      });
+    } else if (this.developer_token) {
+      // Legacy Developer-Token path (retiring 2027-01-01 -> 410 Gone)
+      resp = await this._fetchPost(client, this.base_url + "dev/player/record", {
+        headers: { ...this.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ music_id, ...identifier._as_diving_fish() }),
+      });
+    } else {
+      const allScores = await this.get_scores_all(identifier, client);
+      return allScores.filter(s => normalizeSongId(s.id, s.type) === song.id);
+    }
+
     const resp_json = await this._check_response_player(resp);
     const scores: Score[] = [];
     for (const scoreList of Object.values(resp_json) as any[]) {
+      if (!Array.isArray(scoreList)) continue;
       for (const s of scoreList) {
         const deser = DivingFishProvider._deser_score(s);
         if (deser) scores.push(deser);
@@ -281,25 +501,39 @@ export class DivingFishProvider implements ISongProvider, IPlayerProvider, IScor
     return scores;
   }
 
-  async update_scores(identifier: PlayerIdentifier, scores: Iterable<Score>, client: MaimaiClient): Promise<void> {
-    const fetchFnPost = (client as any)._client?.post ? (u: string, o?: any) => (client as any)._client.post(u, o) : (u: string, o?: any) => fetch(u, { method: 'POST', ...o });
-    let headers: Record<string, string> = {};
-    const maimai_songs = await client.songs();
-
-    if (identifier.username && identifier.credentials) {
-      const login_json = { username: identifier.username, password: identifier.credentials };
-      const resp1 = await fetchFnPost("https://www.diving-fish.com/api/maimaidxprober/login", {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(login_json)
-      });
-      await this._check_response_player(resp1);
-      const setCookie = resp1.headers.get("set-cookie") || "";
-      headers["Cookie"] = setCookie;
-    } else if (!identifier.username && identifier.credentials && typeof identifier.credentials === 'string') {
-      headers["Import-Token"] = identifier.credentials;
-    } else {
-      throw new InvalidPlayerIdentifierError("Either username and password or import token is required to deliver scores");
+  async get_plate_scores(identifier: PlayerIdentifier, versions: string[], client: MaimaiClient): Promise<Score[]> {
+    const bearer = this._resolveBearerToken(identifier);
+    if (!bearer) {
+      throw new InvalidTokenError("OAuth Bearer access_token is required for POST /player/plate.");
     }
+    const resp = await this._fetchPost(client, this.base_url + "player/plate", {
+      headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ version: versions }),
+    });
+    const resp_json = await this._check_response_player(resp);
+    return (resp_json.verlist || [])
+      .map((s: any) => DivingFishProvider._deser_score(s))
+      .filter((s: any): s is Score => Boolean(s));
+  }
+
+  private async _resolveWriteHeaders(identifier: PlayerIdentifier, client: MaimaiClient, allowImportToken: boolean = true): Promise<Record<string, string>> {
+    const bearer = this._resolveBearerToken(identifier);
+    if (bearer) {
+      return { Authorization: `Bearer ${bearer}` };
+    }
+    if (identifier.username && typeof identifier.credentials === 'string') {
+      const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+      return { Cookie: cookie };
+    }
+    if (!identifier.username && typeof identifier.credentials === 'string') {
+      return { "Import-Token": identifier.credentials };
+    }
+    throw new InvalidPlayerIdentifierError("OAuth access_token, username+password, or Import-Token is required.");
+  }
+
+  async update_scores(identifier: PlayerIdentifier, scores: Iterable<Score>, client: MaimaiClient): Promise<any> {
+    const authHeaders = await this._resolveWriteHeaders(identifier, client);
+    const maimai_songs = await client.songs();
 
     const scores_json = [];
     for (const score of scores) {
@@ -307,28 +541,123 @@ export class DivingFishProvider implements ISongProvider, IPlayerProvider, IScor
       if (s) scores_json.push(s);
     }
 
-    const resp2 = await fetchFnPost(this.base_url + "player/update_records", {
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(scores_json)
+    const resp = await this._fetchPost(client, this.base_url + "player/update_records", {
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify(scores_json),
     });
-    await this._check_response_player(resp2);
+    return await this._check_response_player(resp);
   }
 
-  async get_curves(client: MaimaiClient): Promise<Record<string, CurveObject[]>> {
-    const fetchFnGet = (client as any)._client?.get ? (u: string, o?: any) => (client as any)._client.get(u, o) : (u: string, o?: any) => fetch(u, o);
-    const resp = await fetchFnGet(this.base_url + "chart_stats", {});
-    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`);
-    const resp_json = await resp.json();
-    const result: Record<string, CurveObject[]> = {};
+  async update_score_one(identifier: PlayerIdentifier, score: Score, client: MaimaiClient): Promise<any> {
+    const authHeaders = await this._resolveWriteHeaders(identifier, client);
+    const maimai_songs = await client.songs();
+    const score_json = await DivingFishProvider._ser_score(score, maimai_songs);
+    if (!score_json) {
+      throw new MaimaiJsError(`Song not found for score id ${score.id}`);
+    }
+    const resp = await this._fetchPost(client, this.base_url + "player/update_record", {
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify(score_json),
+    });
+    return await this._check_response_player(resp);
+  }
 
+  async update_scores_html(identifier: PlayerIdentifier, html: string, client: MaimaiClient): Promise<any> {
+    const authHeaders = await this._resolveWriteHeaders(identifier, client);
+    const resp = await this._fetchPost(client, this.base_url + "player/update_records_html", {
+      headers: { ...authHeaders, "Content-Type": "text/plain" },
+      body: html,
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async delete_scores(identifier: PlayerIdentifier, client: MaimaiClient): Promise<any> {
+    const authHeaders = await this._resolveWriteHeaders(identifier, client);
+    const resp = await this._fetchDelete(client, this.base_url + "player/delete_records", {
+      headers: authHeaders,
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async get_profile(identifier: PlayerIdentifier, client: MaimaiClient): Promise<DivingFishProfile> {
+    if (!identifier.username || typeof identifier.credentials !== 'string') {
+      throw new InvalidPlayerIdentifierError("Username and password are required for /player/profile.");
+    }
+    const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+    const resp = await this._fetchGet(client, this.base_url + "player/profile", {
+      headers: { Cookie: cookie },
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async update_profile(
+    identifier: PlayerIdentifier,
+    profile: Partial<DivingFishProfile>,
+    client: MaimaiClient
+  ): Promise<DivingFishProfile> {
+    if (!identifier.username || typeof identifier.credentials !== 'string') {
+      throw new InvalidPlayerIdentifierError("Username and password are required for /player/profile.");
+    }
+    const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+    const resp = await this._fetchPost(client, this.base_url + "player/profile", {
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async get_test_data(client: MaimaiClient): Promise<Score[]> {
+    const resp = await this._fetchGet(client, this.base_url + "player/test_data");
+    const resp_json = await this._check_response_player(resp);
+    return (resp_json.records || [])
+      .map((s: any) => DivingFishProvider._deser_score(s))
+      .filter((s: any): s is Score => Boolean(s));
+  }
+
+  async get_rating_ranking(client: MaimaiClient): Promise<DivingFishRankingEntry[]> {
+    const resp = await this._fetchGet(client, this.base_url + "rating_ranking");
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+    const { text, json } = await safeReadJson(resp);
+    if (!Array.isArray(json)) {
+      throw new InvalidJsonError(text || "Invalid rating_ranking response", resp.status);
+    }
+    return json;
+  }
+
+  async get_curves(client: MaimaiClient): Promise<Record<string, (CurveObject | undefined)[]>> {
+    const reqHeaders: Record<string, string> = {};
+    if (this._chartStatsEtag && this._chartStatsCache) {
+      reqHeaders["If-None-Match"] = this._chartStatsEtag;
+    }
+
+    const resp = await this._fetchGet(client, this.base_url + "chart_stats", { headers: reqHeaders });
+    if (resp.status === 304 && this._chartStatsCache) {
+      return this._chartStatsCache;
+    }
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+
+    const { text, json: resp_json } = await safeReadJson(resp);
+    if (!resp_json || typeof resp_json.charts !== 'object') {
+      throw new InvalidJsonError(text || "Invalid chart_stats response", resp.status);
+    }
+
+    const result: Record<string, (CurveObject | undefined)[]> = {};
     for (const [idx, charts] of Object.entries(resp_json.charts)) {
       const idx_int = parseInt(idx, 10);
-      const key_idx = idx_int % 10000;
-      const typeStr = SongType.fromId(idx_int.toString()).toUpperCase();
-      const key = `${key_idx}_${typeStr}`;
-      
-      const arr = (charts as any[]).filter(c => Object.keys(c).length > 0).map(c => DivingFishProvider._deser_curve(c));
-      result[key] = arr;
+      const song_type = SongType.fromId(idx_int);
+      const key_idx = normalizeSongId(idx_int, song_type);
+      const key = `${key_idx}_${song_type.toUpperCase()}`;
+
+      // Preserve positional slots (index === level_index) so empty `{}` never shifts higher difficulties
+      result[key] = (charts as any[]).map(c =>
+        c && Object.keys(c).length > 0 ? DivingFishProvider._deser_curve(c) : undefined
+      );
+    }
+
+    const etag = resp.headers.get("etag");
+    if (etag) {
+      this._chartStatsEtag = etag;
+      this._chartStatsCache = result;
     }
     return result;
   }

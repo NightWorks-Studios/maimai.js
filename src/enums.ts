@@ -26,21 +26,25 @@ export enum Version {
   MAIMAI_DX_PRISM_PLUS = 25500,
   MAIMAI_DX_CIRCLE = 26000,
   MAIMAI_DX_CIRCLE_PLUS = 26500,
+  MAIMAI_DX_MAGICAL = 27000,
   MAIMAI_DX_FUTURE = 30000,
 }
 
-export namespace Version {
-  export const reversedValues = (): Version[] => {
-    const values = Object.values(Version).filter(v => typeof v === 'number') as Version[];
-    return values.sort((a, b) => b - a);
-  };
+export function versionReversedValues(): Version[] {
+  const values = Object.values(Version).filter((v): v is Version => typeof v === 'number');
+  return values.sort((a, b) => b - a);
+}
 
-  export const fromValue = (val: number): Version | undefined => {
-    for (const v of reversedValues()) {
-      if (val >= v) return v;
-    }
-    return undefined;
-  };
+export function versionFromValue(val: number): Version | undefined {
+  for (const v of versionReversedValues()) {
+    if (val >= v) return v;
+  }
+  return undefined;
+}
+
+export namespace Version {
+  export const reversedValues = versionReversedValues;
+  export const fromValue = versionFromValue;
 }
 
 export enum Genre {
@@ -53,9 +57,12 @@ export enum Genre {
   UTAGE = "宴会場",
 }
 
-export const all_versions = Object.values(Version).filter(v => typeof v === 'number') as Version[];
-export const current_version = Version.MAIMAI_DX_PRISM;
-export const current_version_jp = Version.MAIMAI_DX_CIRCLE_PLUS;
+export const all_versions: Version[] = Object.values(Version)
+  .filter((v): v is Version => typeof v === 'number')
+  .sort((a, b) => a - b);
+
+export const current_version = Version.MAIMAI_DX_CIRCLE;
+export const current_version_jp = Version.MAIMAI_DX_MAGICAL;
 
 export const plate_to_version: Record<string, Version> = {
   "初": Version.MAIMAI,
@@ -82,7 +89,9 @@ export const plate_to_version: Record<string, Version> = {
   "双": Version.MAIMAI_DX_BUDDIES,
   "宴": Version.MAIMAI_DX_BUDDIES,
   "镜": Version.MAIMAI_DX_PRISM,
-  "彩": Version.MAIMAI_DX_PRISM,
+  "彩": Version.MAIMAI_DX_PRISM_PLUS,
+  "丸": Version.MAIMAI_DX_CIRCLE,
+  "回": Version.MAIMAI_DX_CIRCLE,
   "未": Version.MAIMAI_DX_FUTURE,
 };
 
@@ -95,6 +104,7 @@ export const plate_to_version_jp: Record<string, Version> = {
   "宴": Version.MAIMAI_DX_BUDDIES_PLUS,
   "彩": Version.MAIMAI_DX_PRISM_PLUS,
   "丸": Version.MAIMAI_DX_CIRCLE,
+  "回": Version.MAIMAI_DX_CIRCLE_PLUS,
 };
 
 export const divingfish_to_version: Record<string, Version> = {
@@ -110,14 +120,24 @@ export const divingfish_to_version: Record<string, Version> = {
   "maimai MURASAKi PLUS": Version.MAIMAI_MURASAKI_PLUS,
   "maimai MiLK": Version.MAIMAI_MILK,
   "MiLK PLUS": Version.MAIMAI_MILK_PLUS,
+  "maimai MiLK PLUS": Version.MAIMAI_MILK_PLUS,
   "maimai FiNALE": Version.MAIMAI_FINALE,
+  "ALL FiNALE": Version.MAIMAI_FINALE,
   "maimai でらっくす": Version.MAIMAI_DX,
+  "maimai でらっくす PLUS": Version.MAIMAI_DX_PLUS,
   "maimai でらっくす Splash": Version.MAIMAI_DX_SPLASH,
+  "maimai でらっくす Splash PLUS": Version.MAIMAI_DX_SPLASH_PLUS,
   "maimai でらっくす UNiVERSE": Version.MAIMAI_DX_UNIVERSE,
+  "maimai でらっくす UNiVERSE PLUS": Version.MAIMAI_DX_UNIVERSE_PLUS,
   "maimai でらっくす FESTiVAL": Version.MAIMAI_DX_FESTIVAL,
+  "maimai でらっくす FESTiVAL PLUS": Version.MAIMAI_DX_FESTIVAL_PLUS,
   "maimai でらっくす BUDDiES": Version.MAIMAI_DX_BUDDIES,
+  "maimai でらっくす BUDDiES PLUS": Version.MAIMAI_DX_BUDDIES_PLUS,
   "maimai でらっくす PRiSM": Version.MAIMAI_DX_PRISM,
+  "maimai でらっくす PRiSM PLUS": Version.MAIMAI_DX_PRISM_PLUS,
   "maimai でらっくす CiRCLE": Version.MAIMAI_DX_CIRCLE,
+  "maimai でらっくす CiRCLE PLUS": Version.MAIMAI_DX_CIRCLE,
+  "maimai でらっくす MAGiCAL": Version.MAIMAI_DX_MAGICAL,
 };
 
 export const name_to_genre: Record<string, Genre> = {
@@ -134,6 +154,7 @@ export const name_to_genre: Record<string, Genre> = {
   "オンゲキCHUNITHM": Genre.ONGEKI_CHUNITHM,
   "音击&中二节奏": Genre.ONGEKI_CHUNITHM,
   "宴会場": Genre.UTAGE,
+  "宴会场": Genre.UTAGE,
 };
 
 export const plate_aliases: Record<string, string> = {
@@ -143,6 +164,7 @@ export const plate_aliases: Record<string, string> = {
   "輝": "辉",
   "華": "华",
   "鏡": "镜",
+  "廻": "回",
   "極": "极",
   "將": "将",
 };
@@ -153,6 +175,23 @@ export enum LevelIndex {
   EXPERT = 2,
   MASTER = 3,
   ReMASTER = 4,
+}
+
+export enum LockType {
+  UNLOCK = 0,
+  LOCK = 1,
+  CHALLENGE = 2,
+  TRANSMISSION = 3,
+  KALEID_SCOPE = 4,
+  NEXT_GEN_TRANS = 5,
+}
+
+export enum TrophyColor {
+  NORMAL = "Normal",
+  BRONZE = "Bronze",
+  SILVER = "Silver",
+  GOLD = "Gold",
+  RAINBOW = "Rainbow",
 }
 
 export enum FCType {
@@ -187,23 +226,25 @@ export enum RateType {
   D = 13,
 }
 
+export function rateTypeFromAchievement(achievement: number): RateType {
+  if (achievement >= 100.5) return RateType.SSSP;
+  if (achievement >= 100) return RateType.SSS;
+  if (achievement >= 99.5) return RateType.SSP;
+  if (achievement >= 99) return RateType.SS;
+  if (achievement >= 98) return RateType.SP;
+  if (achievement >= 97) return RateType.S;
+  if (achievement >= 94) return RateType.AAA;
+  if (achievement >= 90) return RateType.AA;
+  if (achievement >= 80) return RateType.A;
+  if (achievement >= 75) return RateType.BBB;
+  if (achievement >= 70) return RateType.BB;
+  if (achievement >= 60) return RateType.B;
+  if (achievement >= 50) return RateType.C;
+  return RateType.D;
+}
+
 export namespace RateType {
-  export const fromAchievement = (achievement: number): RateType => {
-      if (achievement >= 100.5) return RateType.SSSP;
-      if (achievement >= 100) return RateType.SSS;
-      if (achievement >= 99.5) return RateType.SSP;
-      if (achievement >= 99) return RateType.SS;
-      if (achievement >= 98) return RateType.SP;
-      if (achievement >= 97) return RateType.S;
-      if (achievement >= 94) return RateType.AAA;
-      if (achievement >= 90) return RateType.AA;
-      if (achievement >= 80) return RateType.A;
-      if (achievement >= 75) return RateType.BBB;
-      if (achievement >= 70) return RateType.BB;
-      if (achievement >= 60) return RateType.B;
-      if (achievement >= 50) return RateType.C;
-      return RateType.D;
-  };
+  export const fromAchievement = rateTypeFromAchievement;
 }
 
 export enum SongType {
@@ -212,17 +253,29 @@ export enum SongType {
   UTAGE = "utage",
 }
 
-export namespace SongType {
-  export const fromId = (id: number | string): SongType => {
-      const numId = typeof id === 'number' ? id : parseInt(id, 10);
-      if (numId > 100000) return SongType.UTAGE;
-      if (numId > 10000) return SongType.DX;
-      return SongType.STANDARD;
-  };
+export function songTypeFromId(id: number | string): SongType {
+  const numId = typeof id === 'number' ? id : parseInt(id, 10);
+  if (Number.isNaN(numId)) {
+    throw new Error(`Invalid song id: ${id}`);
+  }
+  if (numId >= 100000) return SongType.UTAGE;
+  if (numId >= 10000) return SongType.DX;
+  return SongType.STANDARD;
+}
 
-  export const toAbbr = (type: SongType): string => {
-      if (type === SongType.STANDARD) return "SD";
-      if (type === SongType.DX) return "DX";
-      return "UTAGE";
-  };
+export function songTypeToAbbr(type: SongType): string {
+  if (type === SongType.STANDARD) return "SD";
+  if (type === SongType.DX) return "DX";
+  return "UTAGE";
+}
+
+export function normalizeSongId(id: number, type?: SongType): number {
+  if (type === SongType.UTAGE || id >= 100000) return id;
+  if (id >= 10000) return id % 10000;
+  return id;
+}
+
+export namespace SongType {
+  export const fromId = songTypeFromId;
+  export const toAbbr = songTypeToAbbr;
 }

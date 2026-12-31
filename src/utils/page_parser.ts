@@ -1,6 +1,10 @@
-import * as cheerio from 'cheerio';
+import * as cheerio from 'cheerio/slim';
 
 const link_dx_score = [372, 522, 942, 924, 1425];
+
+const FC_ICONS = new Set(['fc', 'fcp', 'ap', 'app']);
+const FS_ICONS = new Set(['sync', 'fs', 'fsp', 'fsd', 'fsdp', 'fdx', 'fdxp']);
+const RATE_ICONS = new Set(['d', 'c', 'b', 'bb', 'bbb', 'a', 'aa', 'aaa', 's', 'sp', 'ss', 'ssp', 'sss', 'sssp']);
 
 export interface HTMLScore {
   title: string;
@@ -36,8 +40,17 @@ function get_level_index(src: string): number {
 }
 
 function get_music_icon(src: string): string {
-  const matched = src.match(/((?:[dcbas]{1,3}|fc|ap|sync|fs|fdx)p?)(?:lus)?\.png/);
-  return matched ? matched[1] : "";
+  const matched = src.match(/((?:[dcbas]{1,3}|fc|ap|sync|fsd|fdx|fs)p?)(?:lus)?\.png/i);
+  return matched ? matched[1].toLowerCase() : "";
+}
+
+function parse_play_time(play_time_str: string, tzOffset: string = "+08:00"): Date | undefined {
+  const m = play_time_str.trim().match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return undefined;
+  const [, year, month, day, hour, minute, second = "00"] = m;
+  const iso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}T${hour.padStart(2, '0')}:${minute.padStart(2, '0')}:${second.padStart(2, '0')}${tzOffset}`;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
 function get_dx_score(element: cheerio.Cheerio<any> | null): [number, number] {
@@ -45,49 +58,52 @@ function get_dx_score(element: cheerio.Cheerio<any> | null): [number, number] {
   const elem_text = element.text() || "";
   const parts = elem_text.trim().split("/");
   if (parts.length !== 2) return [0, 0];
-  
-  try {
-    const score = parseInt(parts[0].replace(/ /g, "").replace(/,/g, ""), 10);
-    const full_score = parseInt(parts[1].replace(/ /g, "").replace(/,/g, ""), 10);
-    return isNaN(score) || isNaN(full_score) ? [0, 0] : [score, full_score];
-  } catch (e) {
-    return [0, 0];
-  }
+
+  const score = parseInt(parts[0].replace(/[\s,]/g, ""), 10);
+  const full_score = parseInt(parts[1].replace(/[\s,]/g, ""), 10);
+  return Number.isNaN(score) || Number.isNaN(full_score) ? [0, 0] : [score, full_score];
 }
 
 function get_score_from_elems(
-  title_elem: cheerio.Cheerio<any>, 
-  level_elem: cheerio.Cheerio<any> | null, 
-  score_elems: cheerio.Cheerio<any>, 
-  icon_elems: cheerio.Cheerio<any>, 
-  level_index: number, 
+  title_elem: cheerio.Cheerio<any>,
+  level_elem: cheerio.Cheerio<any> | null,
+  score_elems: cheerio.Cheerio<any>,
+  icon_elems: cheerio.Cheerio<any>,
+  level_index: number,
   type_: string
 ): HTMLScore {
   let title = title_elem.length > 0 ? title_elem.text() : "";
   if (title !== "\u3000") title = title.trim();
-  
+
   const level = level_elem && level_elem.length > 0 ? level_elem.text().trim() : "";
-  
+
   let achievements = 0.0;
   if (score_elems.length > 0) {
     const achvText = score_elems.eq(0).text().trim();
-    if (achvText.endsWith("%")) {
-      achievements = parseFloat(achvText.slice(0, -1));
-    } else {
-      achievements = parseFloat(achvText) || 0.0;
-    }
-  }
-  
-  const [dx_score, full_dx_score] = get_dx_score(score_elems.length > 1 ? score_elems.eq(1) : null);
-  
-  let fs = "", fc = "", rate = "";
-  if (icon_elems.length >= 3) {
-    fs = get_music_icon(icon_elems.eq(0).attr("src") || "");
-    fc = get_music_icon(icon_elems.eq(1).attr("src") || "");
-    rate = get_music_icon(icon_elems.eq(2).attr("src") || "");
+    const parsed = achvText.endsWith("%") ? parseFloat(achvText.slice(0, -1)) : parseFloat(achvText);
+    achievements = Number.isNaN(parsed) ? 0.0 : parsed;
   }
 
-  if (title === "Link" && full_dx_score !== link_dx_score[level_index]) {
+  const [dx_score, full_dx_score] = get_dx_score(score_elems.length > 1 ? score_elems.eq(1) : null);
+
+  let fs = "";
+  let fc = "";
+  let rate = "";
+  for (let i = 0; i < icon_elems.length; i++) {
+    const icon = get_music_icon(icon_elems.eq(i).attr("src") || "");
+    if (!icon) continue;
+    if (FS_ICONS.has(icon)) fs = icon;
+    else if (FC_ICONS.has(icon)) fc = icon;
+    else if (RATE_ICONS.has(icon)) rate = icon;
+  }
+
+  if (
+    title === "Link" &&
+    level_index >= 0 &&
+    level_index < link_dx_score.length &&
+    full_dx_score > 0 &&
+    full_dx_score !== link_dx_score[level_index]
+  ) {
     title = "Link(CoF)";
   }
 
@@ -101,11 +117,11 @@ function get_score_from_elems(
     rate,
     fc,
     fs,
-    ds: 0
+    ds: 0,
   };
 }
 
-function get_data_from_div(div: cheerio.Cheerio<any>, $: cheerio.CheerioAPI): HTMLScore | null {
+function get_data_from_div(div: cheerio.Cheerio<any>): HTMLScore | null {
   const form = div.find("form");
   if (form.length === 0) return null;
 
@@ -118,9 +134,8 @@ function get_data_from_div(div: cheerio.Cheerio<any>, $: cheerio.CheerioAPI): HT
   const diffMatch = img_src.match(/diff_(.*)\.png/);
   if (!diffMatch) {
     const musicMatch = img_src.match(/music_(.*)\.png/);
-    type_ = (musicMatch && musicMatch[1] === "standard") ? "SD" : "DX";
+    type_ = musicMatch && musicMatch[1] === "standard" ? "SD" : "DX";
   } else {
-    // Equivalent of form.getparent().getparent().get("id")
     const parentId = form.parent().parent().attr("id");
     if (parentId) {
       type_ = parentId.startsWith("sta") ? "SD" : "DX";
@@ -129,7 +144,7 @@ function get_data_from_div(div: cheerio.Cheerio<any>, $: cheerio.CheerioAPI): HT
       if (nextSibling.length > 0) {
         const src = nextSibling.attr("src") || "";
         const m = src.match(/_(.*)\.png/);
-        type_ = (m && m[1] === "standard") ? "SD" : "DX";
+        type_ = m && m[1] === "standard" ? "SD" : "DX";
       }
     }
   }
@@ -142,7 +157,7 @@ function get_data_from_div(div: cheerio.Cheerio<any>, $: cheerio.CheerioAPI): HT
     const level_index = get_level_index(img_src);
 
     return get_score_from_elems(title_elem, level_elem, score_elem, icon_elems, level_index, type_);
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -153,14 +168,14 @@ export function wmdx_html2score(html: string): HTMLScore[] {
   const results: HTMLScore[] = [];
 
   divs.each((_, elem) => {
-    const score = get_data_from_div($(elem), $);
+    const score = get_data_from_div($(elem));
     if (score) results.push(score);
   });
 
   return results;
 }
 
-export function wmdx_html2record(html: string): HTMLScore[] {
+export function wmdx_html2record(html: string, tzOffset: string = "+08:00"): HTMLScore[] {
   const $ = cheerio.load(html);
   const divs = $("div.t_l.v_b.p_10.f_0");
   const results: HTMLScore[] = [];
@@ -171,7 +186,7 @@ export function wmdx_html2record(html: string): HTMLScore[] {
     if (children.length < 2) return;
     const top = children.eq(0);
     const main = children.eq(1);
-    
+
     const topClass = top.attr("class") || "";
     if (topClass.indexOf("playlog_top_container") === -1) return;
 
@@ -181,9 +196,7 @@ export function wmdx_html2record(html: string): HTMLScore[] {
     const level_index = get_level_index(mainClassMatch[1]);
 
     const playTimeSpan = top.find(".sub_title span").eq(1);
-    const play_time_str = playTimeSpan.text().trim();
-    // Expected format: YYYY/MM/DD HH:mm
-    const play_time = new Date(play_time_str);
+    const play_time = parse_play_time(playTimeSpan.text(), tzOffset);
 
     const type_src = main.find("img.playlog_music_kind_icon").attr("src") || "";
     const typeMatch = type_src.match(/_(.*)\.png/);
@@ -192,21 +205,17 @@ export function wmdx_html2record(html: string): HTMLScore[] {
     const title_elem = main.find("div.basic_block.break");
     const score_elem1 = main.find(".playlog_achievement_txt");
     const score_elem2 = main.find(".playlog_score_block");
-    const score_elems = cheerio.load((score_elem1 as any).prop('outerHTML') + (score_elem2 as any).prop('outerHTML'))("*").children();
-    
-    // Instead of doing combine, we create a fake cheerio container.
+
     const fakeScoreElems = $("<div/>").append(score_elem1.clone()).append(score_elem2.clone()).children();
 
-    const iconsReverse = main.find("img.h_35.m_5.f_l").toArray().reverse() as any as any[];
-    const achievement_elem = main.find("img.playlog_scorerank").toArray() as any as any[];
+    const iconsReverse = main.find("img.h_35.m_5.f_l").toArray().reverse() as any[];
+    const achievement_elem = main.find("img.playlog_scorerank").toArray() as any[];
     const allIcons = [...iconsReverse, ...achievement_elem];
-    
-    // Convert array of elements back to a cheerio object.
     const icon_elems = $(allIcons as any);
 
     const score = get_score_from_elems(title_elem, null, fakeScoreElems, icon_elems, level_index, type_);
     score.play_time = play_time;
-    if (score) results.push(score);
+    results.push(score);
   });
 
   return results;
@@ -221,7 +230,7 @@ export function wmdx_html2player(html: string): HTMLPlayer {
   const trophy_elements = $("div.trophy_inner_block.f_13");
   const star_elements = $("div.p_l_10.f_l.f_14");
 
-  return extract_player_info(name_elements, friend_code_elements, rating_elements, trophy_elements, star_elements, null, false, $);
+  return extract_player_info(name_elements, friend_code_elements, rating_elements, trophy_elements, star_elements, null, false);
 }
 
 export function wmdx_html2players(html: string): [number, HTMLPlayer[]] {
@@ -250,7 +259,7 @@ export function wmdx_html2players(html: string): [number, HTMLPlayer[]] {
     const token_elements = div.find("input[name='token']");
 
     const player = extract_player_info(
-      name_elements, friend_code_elements, rating_elements, trophy_elements, star_elements, token_elements, true, $
+      name_elements, friend_code_elements, rating_elements, trophy_elements, star_elements, token_elements, true
     );
     players.push(player);
   });
@@ -265,8 +274,7 @@ function extract_player_info(
   trophy_elements: cheerio.Cheerio<any>,
   star_elements: cheerio.Cheerio<any>,
   token_elements: cheerio.Cheerio<any> | null,
-  friend_code_is_input: boolean,
-  $: cheerio.CheerioAPI
+  friend_code_is_input: boolean
 ): HTMLPlayer {
   let player_name = "";
   let friend_code = 0;
@@ -341,6 +349,6 @@ function extract_player_info(
     trophy_text,
     trophy_rarity,
     star,
-    token
+    token,
   };
 }

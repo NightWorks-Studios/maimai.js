@@ -1,6 +1,8 @@
-﻿import { IAliasProvider } from './base';
+import { IAliasProvider } from './base';
 import type { MaimaiClient } from '../maimai';
 import { InvalidJsonError, MaimaiJsError } from '../exceptions';
+import { normalizeSongId } from '../enums';
+import { requireJson } from '../utils/http';
 
 export class YuzuProvider extends IAliasProvider {
   base_url = "https://www.yuzuchan.moe/api/";
@@ -11,27 +13,26 @@ export class YuzuProvider extends IAliasProvider {
 
   async _check_response(resp: Response): Promise<any> {
     if (!resp.ok) {
-      throw new MaimaiJsError(`HTTP Error ${resp.status}: ${resp.statusText}`);
+      throw new MaimaiJsError(`HTTP Error ${resp.status}: ${resp.statusText}`, resp.status);
     }
-    try {
-      return await resp.json();
-    } catch (exc) {
-      throw new InvalidJsonError(await resp.text());
-    }
+    return await requireJson(resp);
   }
 
   async get_aliases(client: MaimaiClient): Promise<Record<number, string[]>> {
-    // using global fetch, we don't need client._client assuming we rely on native fetch,
-    // though maimai_py passes requests through the client. We'll use fetch directly or through client if implemented.
-    // Assuming client.fetch is available or just use native fetch.
-    const fetchFn = (client as any)._client?.get ? (url: string) => (client as any)._client.get(url) : (url: string) => fetch(url);
+    const fetchFn = (client as any)._client?.get
+      ? (url: string) => (client as any)._client.get(url)
+      : (url: string) => fetch(url);
     const resp = await fetchFn(this.base_url + "maimaidx/maimaidxalias");
     const resp_json = await this._check_response(resp);
+    if (!Array.isArray(resp_json?.content)) {
+      throw new InvalidJsonError("Unexpected Yuzu alias response format: missing 'content' array");
+    }
     const grouped: Record<number, string[]> = {};
-    for (const item of resp_json["content"]) {
-      const songId = item["SongID"] % 10000;
+    for (const item of resp_json.content) {
+      if (!item || typeof item.SongID !== 'number' || !Array.isArray(item.Alias)) continue;
+      const songId = normalizeSongId(item.SongID);
       if (!grouped[songId]) grouped[songId] = [];
-      grouped[songId].push(...item["Alias"]);
+      grouped[songId].push(...item.Alias);
     }
     return grouped;
   }
