@@ -1,6 +1,6 @@
 {
   "name": "maimai.js",
-  "version": "1.0.7",
+  "version": "2.0.0",
   "description": "maimai DX async API client ported from maimai.py",
   "type": "module",
   "repository": {
