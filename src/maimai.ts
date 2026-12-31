@@ -780,7 +780,7 @@ export class MaimaiClient {
   async scores(
     identifier: PlayerIdentifier,
     provider: IScoreProvider = new LXNSProvider(),
-    new_version_cutoff: number = current_version
+    new_version_cutoff: number = all_versions[Math.max(0, all_versions.indexOf(current_version) - 1)]
   ): Promise<MaimaiScores> {
     const scores = await provider.get_scores_all(identifier, this);
     const m = new MaimaiScores(this);
@@ -790,7 +790,7 @@ export class MaimaiClient {
   async bests(
     identifier: PlayerIdentifier,
     provider: IScoreProvider = new LXNSProvider(),
-    new_version_cutoff: number = current_version
+    new_version_cutoff: number = all_versions[Math.max(0, all_versions.indexOf(current_version) - 1)]
   ): Promise<MaimaiScores> {
     const scores = await provider.get_scores_best(identifier, this);
     const m = new MaimaiScores(this);
