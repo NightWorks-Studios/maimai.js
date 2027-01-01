@@ -198,15 +198,15 @@ export interface DivingFishChartStats {
 }
 
 export interface DivingFishVoteResultEntry {
-  music_id: number;
+  music_id: string | number;
   total_vote: number;
   down_vote: number;
   [key: string]: any;
 }
 
 export interface DivingFishVoteBoxPair {
-  left: any;
-  right: any;
+  left: string;
+  right: string;
   token: string;
   [key: string]: any;
 }
