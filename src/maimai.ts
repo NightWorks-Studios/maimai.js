@@ -156,9 +156,19 @@ export class MaimaiSongs {
       }
     }
 
-    const resolvedProvider = isUnset(provider) ? new LXNSProvider() : (provider as ISongProvider);
-    const resolvedAlias = isUnset(alias_provider) ? new YuzuProvider() : (alias_provider as IAliasProvider | null);
-    const resolvedCurve = isUnset(curve_provider) ? null : (curve_provider as ICurveProvider | null);
+    if (!isUnset(provider)) this._client._default_song_provider = provider as ISongProvider;
+    if (!isUnset(alias_provider)) this._client._default_alias_provider = alias_provider as IAliasProvider | null;
+    if (!isUnset(curve_provider)) this._client._default_curve_provider = curve_provider as ICurveProvider | null;
+
+    const resolvedProvider = isUnset(provider)
+      ? (this._client._default_song_provider ?? new LXNSProvider())
+      : (provider as ISongProvider);
+    const resolvedAlias = isUnset(alias_provider)
+      ? (this._client._default_alias_provider !== undefined ? this._client._default_alias_provider : new YuzuProvider())
+      : (alias_provider as IAliasProvider | null);
+    const resolvedCurve = isUnset(curve_provider)
+      ? (this._client._default_curve_provider !== undefined ? this._client._default_curve_provider : null)
+      : (curve_provider as ICurveProvider | null);
 
     const hashStr =
       resolvedProvider._hash() +
@@ -736,6 +746,10 @@ export class MaimaiClient {
   private static _instance: MaimaiClient;
   _cache: SimpleMemoryCache;
   _cache_ttl: number;
+  _timeout: number;
+  _default_song_provider?: ISongProvider;
+  _default_alias_provider?: IAliasProvider | null;
+  _default_curve_provider?: ICurveProvider | null;
   private _inflight: Map<string, Promise<any>> = new Map();
 
   static get instance(): MaimaiClient {
@@ -745,9 +759,10 @@ export class MaimaiClient {
     return MaimaiClient._instance;
   }
 
-  constructor(cache?: SimpleMemoryCache, cache_ttl: number = 60 * 60 * 24) {
+  constructor(cache?: SimpleMemoryCache, cache_ttl: number = 60 * 60 * 24, timeout: number = 30000) {
     this._cache = cache || new SimpleMemoryCache();
     this._cache_ttl = cache_ttl;
+    this._timeout = timeout;
   }
 
   async _dedupe<T>(key: string, fn: () => Promise<T>): Promise<T> {

@@ -25,15 +25,16 @@ export class SimpleMemoryCache {
   }
 
   async multi_set(items: Iterable<[any, any]>, namespace?: string, ttl?: number): Promise<void> {
+    const opts = ttl !== undefined && ttl > 0 ? { ttl: ttl * 1000 } : undefined;
     for (const [key, value] of items) {
-      await this.set(key, value, ttl, namespace);
+      this.cache.set(this._key(key, namespace), value, opts);
     }
   }
 
   async multi_get(keys: Iterable<any>, namespace?: string): Promise<any[]> {
     const results = [];
     for (const key of keys) {
-      const val = await this.get(key, undefined, namespace);
+      const val = this.cache.get(this._key(key, namespace));
       if (val !== undefined) results.push(val);
     }
     return results;

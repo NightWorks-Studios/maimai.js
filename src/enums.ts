@@ -136,7 +136,7 @@ export const divingfish_to_version: Record<string, Version> = {
   "maimai でらっくす PRiSM": Version.MAIMAI_DX_PRISM,
   "maimai でらっくす PRiSM PLUS": Version.MAIMAI_DX_PRISM_PLUS,
   "maimai でらっくす CiRCLE": Version.MAIMAI_DX_CIRCLE,
-  "maimai でらっくす CiRCLE PLUS": Version.MAIMAI_DX_CIRCLE,
+  "maimai でらっくす CiRCLE PLUS": Version.MAIMAI_DX_CIRCLE_PLUS,
   "maimai でらっくす MAGiCAL": Version.MAIMAI_DX_MAGICAL,
 };
 
