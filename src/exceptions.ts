@@ -1,12 +1,14 @@
 export class MaimaiJsError extends Error {
   status?: number;
   code?: number;
+  oauth_error?: string;
 
-  constructor(message?: string, status?: number, code?: number) {
+  constructor(message?: string, status?: number, code?: number, oauth_error?: string) {
     super(message);
     this.name = new.target.name;
     this.status = status;
     this.code = code;
+    this.oauth_error = oauth_error;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
@@ -26,6 +28,8 @@ export class PrivacyLimitationError extends MaimaiJsError {}
 export class RateLimitError extends MaimaiJsError {}
 
 export class DeprecatedEndpointError extends MaimaiJsError {}
+
+export class OAuthPendingError extends MaimaiJsError {}
 
 export class InvalidWechatTokenError extends MaimaiJsError {}
 
