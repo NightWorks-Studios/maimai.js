@@ -13,6 +13,8 @@ import {
   InvalidDeveloperTokenError,
   PrivacyLimitationError,
   RateLimitError,
+  OAuthPendingError,
+  InvalidPlayerIdentifierError,
 } from '../src';
 
 function mockJsonResponse(body: any, status = 200, headers: Record<string, string> = {}) {
@@ -96,10 +98,12 @@ describe('v2.1.0 API Completeness & OAuth Fixes', () => {
 
     it('build_oauth_authorize_url builds complete OAuth2 / PKCE URL', () => {
       const lxns = new LXNSProvider();
+      lxns.base_url = 'https://maimai.lxns.net';
       const url = lxns.build_oauth_authorize_url({
         client_id: 'cid-123',
         scope: ['read_player', 'write_player'],
         state: 'st-xyz',
+        nonce: 'nc-999',
         code_challenge: 'ch-abc',
         code_challenge_method: 'S256',
       });
@@ -110,6 +114,7 @@ describe('v2.1.0 API Completeness & OAuth Fixes', () => {
       expect(parsed.searchParams.get('redirect_uri')).toBe('urn:ietf:wg:oauth:2.0:oob');
       expect(parsed.searchParams.get('scope')).toBe('read_player write_player');
       expect(parsed.searchParams.get('state')).toBe('st-xyz');
+      expect(parsed.searchParams.get('nonce')).toBe('nc-999');
       expect(parsed.searchParams.get('code_challenge')).toBe('ch-abc');
       expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
     });
@@ -277,7 +282,7 @@ describe('v2.1.0 API Completeness & OAuth Fixes', () => {
           return mockJsonResponse([{ music_id: 834, total_vote: 120, down_vote: 5 }]);
         }
         if (u.endsWith('/vote_box') && method === 'GET') {
-          return mockJsonResponse({ left: 834, right: 11106, token: 'vt-1' });
+          return mockJsonResponse({ left: '834', right: '11106', token: 'vt-1' });
         }
         if (u.endsWith('/vote_box') && method === 'POST') {
           return mockJsonResponse({ result: [1, 2] });
@@ -397,6 +402,48 @@ describe('v2.1.0 API Completeness & OAuth Fixes', () => {
       await expect(
         df.get_on_behalf_of_token({ client_id: 'client_fail', client_secret: 'secA', subject: 'ref:x' })
       ).rejects.toThrow(InvalidDeveloperTokenError);
+    });
+
+    it('validate_token rejects OAuth Bearer and _requestOAuth maps authorization_pending to OAuthPendingError', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        const body = String(init?.body || '');
+        if (String(url).endsWith('/oauth/device_authorization')) {
+          return mockJsonResponse({
+            device_code: 'dc-pub',
+            user_code: 'PUB-1',
+            verification_uri: 'https://auth.diving-fish.com/device',
+            expires_in: 600,
+          });
+        }
+        if (body.includes('pending_code')) {
+          return mockJsonResponse({ error: 'authorization_pending', error_description: 'waiting for user' }, 400);
+        }
+        return mockJsonResponse({ records: [] });
+      });
+
+      const client = new MaimaiClient();
+      const df = new DivingFishProvider({ access_token: 'oauth-only' });
+
+      await expect(
+        df.validate_token(new PlayerIdentifier({ access_token: 'oauth-only' }), client)
+      ).rejects.toThrow(InvalidPlayerIdentifierError);
+
+      // Public OAuth client without client_secret
+      const pubAuth = await df.start_device_authorization({ client_id: 'pub-client' }, client);
+      expect(pubAuth.user_code).toBe('PUB-1');
+
+      // authorization_pending -> OAuthPendingError with oauth_error preserved
+      try {
+        await df.exchange_oauth_token({
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          client_id: 'pub-client',
+          device_code: 'pending_code',
+        }, client);
+        expect.unreachable('should have thrown');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(OAuthPendingError);
+        expect(err.oauth_error).toBe('authorization_pending');
+      }
     });
   });
 

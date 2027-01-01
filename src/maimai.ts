@@ -914,6 +914,7 @@ export class MaimaiClient {
     return await provider.get_identifier(qrcode, this);
   }
 
+  /** Pass an `LXNSProvider` configured with `developer_token` when querying by `qq` or `friend_code`. */
   async heatmap(
     identifier: PlayerIdentifier,
     provider: LXNSProvider = new LXNSProvider()

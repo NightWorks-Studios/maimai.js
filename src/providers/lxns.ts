@@ -86,8 +86,10 @@ export interface LXNSOAuthAuthorizeParams {
   redirect_uri?: string;
   scope?: string | string[];
   state?: string;
+  nonce?: string;
   code_challenge?: string;
-  code_challenge_method?: 'S256' | 'plain';
+  /** LXNS OAuth2 PKCE only supports 'S256'. */
+  code_challenge_method?: 'S256';
 }
 
 
@@ -365,6 +367,7 @@ export class LXNSProvider
     }));
   }
 
+  /** Note: LXNS server ignores `play_time` on JSON score uploads (only HTML uploads persist play_time). */
   static async _ser_score(score: Score): Promise<any> {
     const payload: Record<string, any> = {
       id: normalizeSongId(score.id, score.type),
@@ -547,18 +550,29 @@ export class LXNSProvider
     return await this._check_response_player(resp);
   }
 
+  /**
+   * Update player profile via user-scoped `POST /api/v0/user/maimai/player` when user credentials
+   * (OAuth Bearer / X-User-Token) are provided, or directly delegate to developer `update_player()`
+   * without triggering an unnecessary friend_code lookup.
+   * Note: User-scoped player writes are not formally listed in public LXNS docs and may depend on server permissions.
+   */
   async update_user_player(
     identifier: PlayerIdentifier,
     player: Record<string, any>,
     client: MaimaiClient
   ): Promise<any> {
-    const [url, headers, use_user_api] = await this._build_player_request("", identifier, client);
-    const targetUrl = use_user_api ? url : this.base_url + "api/v0/maimai/player";
-    const resp = await this._fetchPost(client, targetUrl, {
+    const hasUserAuth =
+      (typeof identifier.access_token === 'string' && identifier.access_token.trim().length > 0) ||
+      (typeof identifier.credentials === 'string' && identifier.credentials.trim().length > 0);
+    if (!hasUserAuth) {
+      return await this.update_player(player, client);
+    }
+    const [url, headers] = await this._build_player_request("", identifier, client);
+    const resp = await this._fetchPost(client, url, {
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(player),
     });
-    return await this._check_response_player(resp, use_user_api);
+    return await this._check_response_player(resp, true);
   }
 
   async get_scores_all(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
@@ -924,9 +938,11 @@ export class LXNSProvider
       if (scopeStr.trim().length > 0) query.set("scope", scopeStr.trim());
     }
     if (params.state) query.set("state", params.state);
+    if (params.nonce) query.set("nonce", params.nonce);
     if (params.code_challenge) query.set("code_challenge", params.code_challenge);
     if (params.code_challenge_method) query.set("code_challenge_method", params.code_challenge_method);
-    return `${this.base_url}oauth/authorize?${query.toString()}`;
+    const base = this.base_url.endsWith("/") ? this.base_url : `${this.base_url}/`;
+    return `${base}oauth/authorize?${query.toString()}`;
   }
 
   async exchange_oauth_token(params: LXNSOAuthTokenParams, client?: MaimaiClient): Promise<any> {

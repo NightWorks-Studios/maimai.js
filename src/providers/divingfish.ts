@@ -49,6 +49,7 @@ import {
   InvalidJsonError,
   RateLimitError,
   DeprecatedEndpointError,
+  OAuthPendingError,
 } from '../exceptions';
 import { extractCookiesFromSetCookie, safeReadJson, withTimeout } from '../utils/http';
 
@@ -56,7 +57,7 @@ export type DivingFishFilterValue = string | number | boolean | Array<string | n
 
 export interface DivingFishRecordsFilter {
   version?: string | string[];
-  plate?: string;
+  plate?: string | string[];
   level_index?: number | string | Array<number | string>;
   difficulty?: number | string | Array<number | string>;
   type?: 'SD' | 'DX' | 'UTAGE' | string | string[];
@@ -85,7 +86,8 @@ export interface DivingFishRecordsFilter {
 
 export interface DivingFishDeviceAuthParams {
   client_id: string;
-  client_secret: string;
+  /** Optional for public OAuth clients (must be omitted for public clients). */
+  client_secret?: string;
   scope?: string | string[];
   subject_ref?: string;
   binding_label?: string;
@@ -213,7 +215,7 @@ export class DivingFishProvider
     if (!filters) return "";
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(filters)) {
-      if (v === undefined) continue;
+      if (v === undefined || v === null) continue;
       if (Array.isArray(v)) {
         for (const item of v) {
           params.append(k, String(item));
@@ -698,14 +700,28 @@ export class DivingFishProvider
     return await this._check_response_player(resp);
   }
 
+  /**
+   * Validate a Diving-Fish session cookie or Import-Token via `GET /player/validate`.
+   * Note: Diving-Fish backend uses `@login_or_token_required` and does NOT accept OAuth Bearer tokens here.
+   */
   async validate_token(
     identifier: PlayerIdentifier,
     client: MaimaiClient,
     cookie?: string
   ): Promise<DivingFishValidateResult> {
-    const headers: Record<string, string> = cookie
-      ? { Cookie: cookie }
-      : await this._resolveWriteHeaders(identifier, client);
+    let headers: Record<string, string>;
+    if (cookie && cookie.trim().length > 0) {
+      headers = { Cookie: cookie.trim() };
+    } else if (identifier.username && typeof identifier.credentials === 'string') {
+      const resolvedCookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+      headers = { Cookie: resolvedCookie };
+    } else if (!identifier.username && typeof identifier.credentials === 'string' && identifier.auth_type !== 'oauth') {
+      headers = { "Import-Token": identifier.credentials };
+    } else {
+      throw new InvalidPlayerIdentifierError(
+        "GET /player/validate only accepts a session cookie, username+password, or Import-Token (OAuth Bearer is not supported)."
+      );
+    }
     const resp = await this._fetchGet(client, this.base_url + "player/validate", { headers });
     return await this._check_response_player(resp);
   }
@@ -740,7 +756,7 @@ export class DivingFishProvider
     identifier: PlayerIdentifier,
     client: MaimaiClient,
     cookie?: string
-  ): Promise<any> {
+  ): Promise<{ token: string; [key: string]: any }> {
     const resolvedCookie = await this._resolveCookie(identifier, client, cookie);
     const resp = await this._fetchPut(client, this.base_url + "player/import_token", {
       headers: { Cookie: resolvedCookie },
@@ -953,19 +969,23 @@ export class DivingFishProvider
     const desc = typeof json?.error_description === 'string' ? json.error_description : "";
     const msg = desc || error || text || `Diving-Fish OAuth error (HTTP ${resp.status})`;
 
+    const oauthErr = error || undefined;
+    if (error === "authorization_pending") {
+      throw new OAuthPendingError(msg, resp.status, undefined, oauthErr);
+    }
     if (resp.status === 429 || error === "slow_down") {
-      throw new RateLimitError(msg, resp.status);
+      throw new RateLimitError(msg, resp.status, undefined, oauthErr);
     }
     if (error === "invalid_client") {
-      throw new InvalidDeveloperTokenError(msg, resp.status);
+      throw new InvalidDeveloperTokenError(msg, resp.status, undefined, oauthErr);
     }
     if (error === "consent_required" || error === "access_denied" || error === "invalid_scope") {
-      throw new PrivacyLimitationError(msg, resp.status);
+      throw new PrivacyLimitationError(msg, resp.status, undefined, oauthErr);
     }
     if (error === "invalid_grant" || error === "expired_token" || resp.status === 401) {
-      throw new InvalidTokenError(msg, resp.status);
+      throw new InvalidTokenError(msg, resp.status, undefined, oauthErr);
     }
-    throw new MaimaiJsError(msg, resp.status);
+    throw new MaimaiJsError(msg, resp.status, undefined, oauthErr);
   }
 
   async start_device_authorization(
