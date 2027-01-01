@@ -37,7 +37,7 @@ import {
   RateLimitError,
   DeprecatedEndpointError,
 } from '../exceptions';
-import { extractCookiesFromSetCookie, safeReadJson } from '../utils/http';
+import { extractCookiesFromSetCookie, safeReadJson, withTimeout } from '../utils/http';
 
 export interface DivingFishRecordsFilter {
   version?: string;
@@ -77,7 +77,7 @@ export class DivingFishProvider
   }
 
   _hash(): string {
-    return 'divingfish';
+    return `divingfish:${this.base_url}`;
   }
 
   static coverUrl(songId: number): string {
@@ -87,19 +87,19 @@ export class DivingFishProvider
   private _fetchGet(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
     return (client as any)._client?.get
       ? (client as any)._client.get(url, options)
-      : fetch(url, options);
+      : fetch(url, withTimeout(options, client._timeout));
   }
 
   private _fetchPost(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
     return (client as any)._client?.post
       ? (client as any)._client.post(url, options)
-      : fetch(url, { method: 'POST', ...options });
+      : fetch(url, withTimeout({ method: 'POST', ...options }, client._timeout));
   }
 
   private _fetchDelete(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
     return (client as any)._client?.delete
       ? (client as any)._client.delete(url, options)
-      : fetch(url, { method: 'DELETE', ...options });
+      : fetch(url, withTimeout({ method: 'DELETE', ...options }, client._timeout));
   }
 
   private _resolveBearerToken(identifier?: PlayerIdentifier): string | undefined {
@@ -152,15 +152,16 @@ export class DivingFishProvider
     const diffs: SongDifficulty[] = [];
 
     if (song_type === SongType.STANDARD || song_type === SongType.DX) {
-      for (let idx = 0; idx < song.charts.length; idx++) {
+      for (let idx = 0; idx < (Array.isArray(song.charts) ? song.charts.length : 0); idx++) {
         const chart = song.charts[idx];
+        const notes = Array.isArray(chart?.notes) ? chart.notes : [];
         let touch_num = 0;
         let break_num = 0;
         if (song_type === SongType.DX) {
-          touch_num = chart.notes[3] || 0;
-          break_num = chart.notes[4] || 0;
+          touch_num = notes[3] || 0;
+          break_num = notes[4] || 0;
         } else {
-          break_num = chart.notes[3] || 0;
+          break_num = notes[3] || 0;
         }
 
         diffs.push(
@@ -169,11 +170,11 @@ export class DivingFishProvider
             level: song.level[idx],
             level_value: song.ds[idx],
             level_index: idx,
-            note_designer: chart.charter,
+            note_designer: chart?.charter,
             version: divingfish_to_version[song.basic_info.from],
-            tap_num: chart.notes[0] || 0,
-            hold_num: chart.notes[1] || 0,
-            slide_num: chart.notes[2] || 0,
+            tap_num: notes[0] || 0,
+            hold_num: notes[1] || 0,
+            slide_num: notes[2] || 0,
             touch_num,
             break_num,
             curve: undefined,
@@ -232,6 +233,7 @@ export class DivingFishProvider
     if (!score || typeof score !== 'object') return undefined;
     const rawSongId = score.song_id ?? score.id;
     const songId = typeof rawSongId === 'number' ? rawSongId : parseInt(rawSongId, 10);
+    if (Number.isNaN(songId)) return undefined;
     const songType = SongType.fromId(songId);
     const rate =
       typeof score.rate === 'string' && score.rate.length > 0
@@ -245,7 +247,7 @@ export class DivingFishProvider
       level_index: score.level_index,
       achievements: score.achievements,
       fc: score.fc ? (FCType as any)[score.fc.toUpperCase()] : undefined,
-      fs: score.fs ? (FSType as any)[score.fs.toUpperCase()] : undefined,
+      fs: score.fs ? (FSType as any)[String(score.fs).toUpperCase().replace('FDX', 'FSD')] : undefined,
       dx_score: score.dxScore,
       dx_rating: score.ra,
       play_count: undefined,

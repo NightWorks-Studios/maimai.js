@@ -319,7 +319,7 @@ describe("DivingFishProvider", () => {
   it("maps DX PLUS versions and generates cover URLs", () => {
     expect(divingfish_to_version["maimai でらっくす PLUS"]).toBe(Version.MAIMAI_DX_PLUS);
     expect(divingfish_to_version["maimai でらっくす PRiSM PLUS"]).toBe(Version.MAIMAI_DX_PRISM_PLUS);
-    expect(divingfish_to_version["maimai でらっくす CiRCLE PLUS"]).toBe(Version.MAIMAI_DX_CIRCLE);
+    expect(divingfish_to_version["maimai でらっくす CiRCLE PLUS"]).toBe(Version.MAIMAI_DX_CIRCLE_PLUS);
     expect(divingfish_to_version["maimai でらっくす MAGiCAL"]).toBe(Version.MAIMAI_DX_MAGICAL);
     expect(DivingFishProvider.coverUrl(834)).toBe("https://www.diving-fish.com/covers/00834.png");
   });

@@ -63,3 +63,16 @@ export async function requireJson(resp: Response): Promise<any> {
   }
   return json;
 }
+
+/**
+ * Attach an AbortSignal.timeout to fetch RequestInit when no caller signal is provided.
+ */
+export function withTimeout(options?: RequestInit, timeoutMs = 30000): RequestInit {
+  if (options?.signal || timeoutMs <= 0 || typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
+    return options || {};
+  }
+  return {
+    ...options,
+    signal: AbortSignal.timeout(timeoutMs),
+  };
+}

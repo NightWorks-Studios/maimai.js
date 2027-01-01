@@ -48,7 +48,7 @@ import {
   InvalidJsonError,
   RateLimitError,
 } from '../exceptions';
-import { safeReadJson } from '../utils/http';
+import { safeReadJson, withTimeout } from '../utils/http';
 
 export type LXNSCollectionType = 'trophy' | 'icon' | 'plate' | 'frame';
 export type LXNSAssetType = 'icon' | 'plate' | 'frame' | 'jacket' | 'music';
@@ -107,7 +107,7 @@ export class LXNSProvider
   }
 
   _hash(): string {
-    return 'lxns';
+    return `lxns:${this.base_url}`;
   }
 
   static assetUrl(type: LXNSAssetType, id: number): string {
@@ -118,13 +118,13 @@ export class LXNSProvider
   private _fetchGet(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
     return (client as any)._client?.get
       ? (client as any)._client.get(url, options)
-      : fetch(url, options);
+      : fetch(url, withTimeout(options, client._timeout));
   }
 
   private _fetchPost(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
     return (client as any)._client?.post
       ? (client as any)._client.post(url, options)
-      : fetch(url, { method: 'POST', ...options });
+      : fetch(url, withTimeout({ method: 'POST', ...options }, client._timeout));
   }
 
   async _ensure_friend_code(client: MaimaiClient, identifier: PlayerIdentifier): Promise<number> {
@@ -299,7 +299,7 @@ export class LXNSProvider
       level_index: score.level_index,
       achievements: score.achievements,
       fc: score.fc ? (FCType as any)[score.fc.toUpperCase()] : undefined,
-      fs: score.fs ? (FSType as any)[score.fs.toUpperCase()] : undefined,
+      fs: score.fs ? (FSType as any)[String(score.fs).toUpperCase().replace('FDX', 'FSD')] : undefined,
       dx_score: score.dx_score,
       dx_star: score.dx_star,
       dx_rating,
@@ -367,13 +367,16 @@ export class LXNSProvider
     };
   }
 
-  private _throw_lxns_error(status: number, code: number | undefined, message: string): never {
+  private _throw_lxns_error(status: number, code: number | undefined, message: string, isUserAuth = false): never {
     const errCode = code ?? status;
     if (errCode === 429 || status === 429) {
       throw new RateLimitError(message || "LXNS API rate limit exceeded", status, errCode);
     }
     if (errCode === 401 || status === 401) {
-      throw new InvalidDeveloperTokenError(message || "Invalid or expired LXNS token", status, errCode);
+      if (isUserAuth) {
+        throw new InvalidTokenError(message || "Invalid or expired LXNS user token", status, errCode);
+      }
+      throw new InvalidDeveloperTokenError(message || "Invalid or expired LXNS developer token", status, errCode);
     }
     if (errCode === 403 || status === 403) {
       throw new PrivacyLimitationError(message || "Player privacy limitation or missing permission", status, errCode);
@@ -384,16 +387,16 @@ export class LXNSProvider
     throw new MaimaiJsError(message || `HTTP Error ${status}`, status, errCode);
   }
 
-  async _check_response_player(resp: Response): Promise<any> {
+  async _check_response_player(resp: Response, isUserAuth = false): Promise<any> {
     const { text, json: resp_json } = await safeReadJson(resp);
     if (resp_json === null) {
       if (!resp.ok) {
-        this._throw_lxns_error(resp.status, undefined, text || `HTTP Error ${resp.status}`);
+        this._throw_lxns_error(resp.status, undefined, text || `HTTP Error ${resp.status}`, isUserAuth);
       }
       throw new InvalidJsonError(text || `Invalid JSON response (HTTP ${resp.status})`, resp.status);
     }
     if (resp_json.success === false || !resp.ok) {
-      this._throw_lxns_error(resp.status, resp_json.code, resp_json.message || `HTTP Error ${resp.status}`);
+      this._throw_lxns_error(resp.status, resp_json.code, resp_json.message || `HTTP Error ${resp.status}`, isUserAuth);
     }
     return resp_json;
   }
@@ -493,16 +496,18 @@ export class LXNSProvider
     const hasAccessToken = typeof identifier.access_token === 'string' && identifier.access_token.trim().length > 0;
     const hasStringCred = typeof identifier.credentials === 'string' && identifier.credentials.trim().length > 0;
     let resp: Response;
+    let isUserAuth = false;
     if (!hasAccessToken && !hasStringCred && identifier.friend_code === undefined && identifier.qq !== undefined) {
       if (!Number.isInteger(identifier.qq) || identifier.qq <= 0) {
         throw new InvalidPlayerIdentifierError("Invalid QQ number provided.");
       }
       resp = await this._fetchGet(client, this.base_url + `api/v0/maimai/player/qq/${identifier.qq}`, { headers: this.headers });
     } else {
-      const [url, headers] = await this._build_player_request("", identifier, client);
+      const [url, headers, use_user_api] = await this._build_player_request("", identifier, client);
+      isUserAuth = use_user_api;
       resp = await this._fetchGet(client, url, { headers });
     }
-    const resp_data = (await this._check_response_player(resp)).data;
+    const resp_data = (await this._check_response_player(resp, isUserAuth)).data;
 
     return new LXNSPlayer({
       name: resp_data.name,
@@ -530,7 +535,7 @@ export class LXNSProvider
   async get_scores_all(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
     const [url, headers, use_user_api] = await this._build_player_request("scores", identifier, client);
     const resp = await this._fetchGet(client, url, { headers });
-    const resp_data = (await this._check_response_player(resp)).data;
+    const resp_data = (await this._check_response_player(resp, use_user_api)).data;
     const rawScores: Score[] = (resp_data || []).map((s: any) => LXNSProvider._deser_score(s));
 
     if (!use_user_api) {
@@ -551,7 +556,7 @@ export class LXNSProvider
       throw new MaimaiJsError("get_bests_detail() requires Developer API; Personal API does not document /user/maimai/player/bests.");
     }
     const resp = await this._fetchGet(client, url, { headers });
-    const data = (await this._check_response_player(resp)).data;
+    const data = (await this._check_response_player(resp, use_user_api)).data;
     return {
       standard_total: data.standard_total,
       dx_total: data.dx_total,
@@ -592,7 +597,7 @@ export class LXNSProvider
     const resp = await this._fetchGet(client, url, { headers });
     let data: any;
     try {
-      data = (await this._check_response_player(resp)).data;
+      data = (await this._check_response_player(resp, use_user_api)).data;
     } catch (err) {
       if (LXNSProvider._isScoreNotFound(err)) {
         return { standard_total: 0, dx_total: 0, standard: [], dx: [] };
@@ -617,7 +622,7 @@ export class LXNSProvider
     if (query.song_id === undefined && !query.song_name) {
       throw new MaimaiJsError("Either song_id or song_name is required for get_score_best.");
     }
-    const [url, headers] = await this._build_player_request("best", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("best", identifier, client);
     const params = new URLSearchParams();
     if (query.song_id !== undefined) {
       params.set("song_id", normalizeSongId(query.song_id, query.song_type).toString());
@@ -627,7 +632,7 @@ export class LXNSProvider
     params.set("song_type", query.song_type);
 
     const resp = await this._fetchGet(client, `${url}?${params.toString()}`, { headers });
-    const data = (await this._check_response_player(resp)).data;
+    const data = (await this._check_response_player(resp, use_user_api)).data;
     return LXNSProvider._deser_score(data);
   }
 
@@ -641,7 +646,7 @@ export class LXNSProvider
       return allScores.filter(s => normalizeSongId(s.id, s.type) === song.id);
     }
 
-    const [url, headers] = await this._build_player_request("bests", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("bests", identifier, client);
     const queries: Array<{ song_id: number; song_type: SongType }> = [];
     if (song.difficulties.standard.length > 0) {
       queries.push({ song_id: normalizeSongId(song.id, SongType.STANDARD), song_type: SongType.STANDARD });
@@ -661,7 +666,7 @@ export class LXNSProvider
         });
         const resp = await this._fetchGet(client, `${url}?${params.toString()}`, { headers });
         try {
-          const data = (await this._check_response_player(resp)).data;
+          const data = (await this._check_response_player(resp, use_user_api)).data;
           return Array.isArray(data) ? data.map((s: any) => LXNSProvider._deser_score(s)) : [];
         } catch (err) {
           if (LXNSProvider._isScoreNotFound(err)) return [];
@@ -673,10 +678,10 @@ export class LXNSProvider
   }
 
   async get_records(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
-    const [url, headers] = await this._build_player_request("recents", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("recents", identifier, client);
     const resp = await this._fetchGet(client, url, { headers });
     try {
-      const data = (await this._check_response_player(resp)).data;
+      const data = (await this._check_response_player(resp, use_user_api)).data;
       return (data || []).map((s: any) => LXNSProvider._deser_score(s));
     } catch (err) {
       if (LXNSProvider._isScoreNotFound(err)) return [];
@@ -685,23 +690,23 @@ export class LXNSProvider
   }
 
   async get_heatmap(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Record<string, number>> {
-    const [url, headers] = await this._build_player_request("heatmap", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("heatmap", identifier, client);
     const resp = await this._fetchGet(client, url, { headers });
-    return (await this._check_response_player(resp)).data || {};
+    return (await this._check_response_player(resp, use_user_api)).data || {};
   }
 
   async get_trend(identifier: PlayerIdentifier, client: MaimaiClient, version?: number): Promise<RatingTrend[]> {
-    const [url, headers] = await this._build_player_request("trend", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("trend", identifier, client);
     const fullUrl = version !== undefined ? `${url}?version=${version}` : url;
     const resp = await this._fetchGet(client, fullUrl, { headers });
-    return (await this._check_response_player(resp)).data || [];
+    return (await this._check_response_player(resp, use_user_api)).data || [];
   }
 
   async get_score_history(identifier: PlayerIdentifier, query: LXNSScoreQuery, client: MaimaiClient): Promise<Score[]> {
     if (query.song_id === undefined && !query.song_name) {
       throw new MaimaiJsError("Either song_id or song_name is required for get_score_history.");
     }
-    const [url, headers] = await this._build_player_request("score/history", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("score/history", identifier, client);
     const params = new URLSearchParams();
     if (query.song_id !== undefined) {
       params.set("song_id", normalizeSongId(query.song_id, query.song_type).toString());
@@ -712,7 +717,7 @@ export class LXNSProvider
 
     const resp = await this._fetchGet(client, `${url}?${params.toString()}`, { headers });
     try {
-      const data = (await this._check_response_player(resp)).data;
+      const data = (await this._check_response_player(resp, use_user_api)).data;
       return (data || []).map((s: any) => LXNSProvider._deser_score(s));
     } catch (err) {
       if (LXNSProvider._isScoreNotFound(err)) return [];
@@ -726,9 +731,9 @@ export class LXNSProvider
     collection_id: number,
     client: MaimaiClient
   ): Promise<PlayerTrophy | PlayerIcon | PlayerNamePlate | PlayerFrame> {
-    const [url, headers] = await this._build_player_request(`${collection_type}/${collection_id}`, identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request(`${collection_type}/${collection_id}`, identifier, client);
     const resp = await this._fetchGet(client, url, { headers });
-    const data = (await this._check_response_player(resp)).data;
+    const data = (await this._check_response_player(resp, use_user_api)).data;
     const clsMap: Record<LXNSCollectionType, any> = {
       trophy: PlayerTrophy,
       icon: PlayerIcon,
@@ -739,7 +744,7 @@ export class LXNSProvider
   }
 
   async upload_html(identifier: PlayerIdentifier, html: string, client: MaimaiClient): Promise<ScoreChanges[]> {
-    const [url, headers] = await this._build_player_request("html", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("html", identifier, client);
     const resp = await this._fetchPost(client, url, {
       headers: { ...headers, "Content-Type": "text/plain" },
       body: html,
@@ -751,7 +756,7 @@ export class LXNSProvider
   }
 
   async update_scores(identifier: PlayerIdentifier, scores: Iterable<Score>, client: MaimaiClient): Promise<ScoreChanges[]> {
-    const [url, headers] = await this._build_player_request("scores", identifier, client);
+    const [url, headers, use_user_api] = await this._build_player_request("scores", identifier, client);
     const scores_arr = [];
     for (const score of scores) {
       const json = await LXNSProvider._ser_score(score);
@@ -910,13 +915,13 @@ export class LXNSProvider
     const resp = await this._fetchGet(client, this.base_url + "api/v0/user/profile", {
       headers: { Authorization: `Bearer ${access_token}` },
     });
-    return (await this._check_response_player(resp)).data;
+    return (await this._check_response_player(resp, true)).data;
   }
 
   async get_user_token(access_token: string, client: MaimaiClient): Promise<any> {
     const resp = await this._fetchGet(client, this.base_url + "api/v0/user/token", {
       headers: { Authorization: `Bearer ${access_token}` },
     });
-    return (await this._check_response_player(resp)).data;
+    return (await this._check_response_player(resp, true)).data;
   }
 }
