@@ -23,6 +23,12 @@ import {
   DivingFishOAuthTokenResponse,
   DivingFishDiffData,
   DivingFishChartStats,
+  DivingFishVoteResultEntry,
+  DivingFishVoteBoxPair,
+  DivingFishVoteBoxSubmitResult,
+  DivingFishMaidleGuessParams,
+  DivingFishMaidleGuessResult,
+  DivingFishMaidleAnswerResult,
 } from '../models';
 import {
   SongType,
@@ -113,6 +119,8 @@ export class DivingFishProvider
   private _musicDataCache?: Song[];
   private _chartStatsEtag?: string;
   private _chartStatsCache?: DivingFishChartStats;
+  private _maidleDataEtag?: string;
+  private _maidleDataCache?: any;
 
   constructor(options?: string | { developer_token?: string; access_token?: string }) {
     if (typeof options === 'string') {
@@ -758,6 +766,76 @@ export class DivingFishProvider
       throw new InvalidJsonError(text || "Invalid hot_music response", resp.status);
     }
     return json;
+  }
+
+  // --- Vote Box & Maidle Fun Endpoints ---
+
+  async get_vote_result(client: MaimaiClient): Promise<DivingFishVoteResultEntry[]> {
+    const resp = await this._fetchGet(client, this.base_url + "vote_result");
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+    const { text, json } = await safeReadJson(resp);
+    if (!Array.isArray(json)) {
+      throw new InvalidJsonError(text || "Invalid vote_result response", resp.status);
+    }
+    return json;
+  }
+
+  async get_vote_box(client: MaimaiClient): Promise<DivingFishVoteBoxPair> {
+    const resp = await this._fetchGet(client, this.base_url + "vote_box");
+    return await this._check_response_player(resp);
+  }
+
+  async submit_vote_box(
+    token: string,
+    vote: 1 | 2 | 3,
+    client: MaimaiClient
+  ): Promise<DivingFishVoteBoxSubmitResult> {
+    const resp = await this._fetchPost(client, this.base_url + "vote_box", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, vote }),
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async get_maidle_data(client: MaimaiClient): Promise<any> {
+    const reqHeaders: Record<string, string> = {};
+    if (this._maidleDataEtag && this._maidleDataCache !== undefined) {
+      reqHeaders["If-None-Match"] = this._maidleDataEtag;
+    }
+    const resp = await this._fetchGet(client, this.base_url + "maidle/data", { headers: reqHeaders });
+    if (resp.status === 304 && this._maidleDataCache !== undefined) {
+      return this._maidleDataCache;
+    }
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+    const { text, json } = await safeReadJson(resp);
+    if (json === null) {
+      throw new InvalidJsonError(text || "Invalid maidle/data response", resp.status);
+    }
+    const etag = resp.headers.get("etag");
+    if (etag) {
+      this._maidleDataEtag = etag;
+      this._maidleDataCache = json;
+    }
+    return json;
+  }
+
+  async maidle_guess(
+    params: DivingFishMaidleGuessParams,
+    client: MaimaiClient
+  ): Promise<DivingFishMaidleGuessResult> {
+    const resp = await this._fetchPost(client, this.base_url + "maidle/single", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async maidle_answer(uuid: string, client: MaimaiClient): Promise<DivingFishMaidleAnswerResult> {
+    const resp = await this._fetchPost(client, this.base_url + "maidle/answer", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uuid }),
+    });
+    return await this._check_response_player(resp);
   }
 
   async get_test_data(client: MaimaiClient): Promise<Score[]> {

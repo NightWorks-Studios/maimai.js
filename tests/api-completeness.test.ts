@@ -266,6 +266,62 @@ describe('v2.1.0 API Completeness & OAuth Fixes', () => {
       expect(fetchCount).toBe(2); // Second call hit 304 cache
     });
 
+    it('supports Vote Box and Maidle endpoints (with ETag cache on maidle/data)', async () => {
+      let maidleFetchCount = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        const u = String(url);
+        const method = init?.method || 'GET';
+        const headers = (init?.headers as Record<string, string>) || {};
+
+        if (u.endsWith('/vote_result')) {
+          return mockJsonResponse([{ music_id: 834, total_vote: 120, down_vote: 5 }]);
+        }
+        if (u.endsWith('/vote_box') && method === 'GET') {
+          return mockJsonResponse({ left: 834, right: 11106, token: 'vt-1' });
+        }
+        if (u.endsWith('/vote_box') && method === 'POST') {
+          return mockJsonResponse({ result: [1, 2] });
+        }
+        if (u.endsWith('/maidle/data')) {
+          maidleFetchCount++;
+          if (headers['If-None-Match'] === '"etag-md-1"') {
+            return new Response(null, { status: 304 });
+          }
+          return mockJsonResponse([{ id: '834', title: 'PANDORA PARADOXXX' }], 200, { etag: '"etag-md-1"' });
+        }
+        if (u.endsWith('/maidle/single')) {
+          return mockJsonResponse({ uuid: 'md-uuid-1', test: { title: 'correct' } });
+        }
+        if (u.endsWith('/maidle/answer')) {
+          return mockJsonResponse({ title: 'PANDORA PARADOXXX', artist: '削除', id: 834 });
+        }
+        return mockJsonResponse({});
+      });
+
+      const client = new MaimaiClient();
+      const df = new DivingFishProvider();
+
+      const vr = await df.get_vote_result(client);
+      expect(vr[0].music_id).toBe(834);
+
+      const vb = await df.get_vote_box(client);
+      expect(vb.token).toBe('vt-1');
+
+      const vs = await df.submit_vote_box('vt-1', 1, client);
+      expect(vs.result).toEqual([1, 2]);
+
+      const md1 = await df.get_maidle_data(client);
+      const md2 = await df.get_maidle_data(client);
+      expect(md1).toEqual(md2);
+      expect(maidleFetchCount).toBe(2);
+
+      const mg = await df.maidle_guess({ guess_id: 834 }, client);
+      expect(mg.uuid).toBe('md-uuid-1');
+
+      const ma = await df.maidle_answer('md-uuid-1', client);
+      expect(ma.title).toBe('PANDORA PARADOXXX');
+    });
+
     it('Diving-Fish OAuth helpers compute subject_ref, call device/token endpoints, and map errors', async () => {
       const ref = await DivingFishProvider.computeSubjectRef('clientA', '123456');
       expect(ref).toMatch(/^[a-f0-9]{64}$/);

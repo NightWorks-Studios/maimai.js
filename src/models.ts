@@ -197,6 +197,44 @@ export interface DivingFishChartStats {
   diff_data: Record<string, DivingFishDiffData>;
 }
 
+export interface DivingFishVoteResultEntry {
+  music_id: number;
+  total_vote: number;
+  down_vote: number;
+  [key: string]: any;
+}
+
+export interface DivingFishVoteBoxPair {
+  left: any;
+  right: any;
+  token: string;
+  [key: string]: any;
+}
+
+export interface DivingFishVoteBoxSubmitResult {
+  result: [number, number];
+  [key: string]: any;
+}
+
+export interface DivingFishMaidleGuessParams {
+  uuid?: string;
+  guess_id: number | string;
+  lists?: Array<number | string>;
+}
+
+export interface DivingFishMaidleGuessResult {
+  uuid: string;
+  test: any;
+  [key: string]: any;
+}
+
+export interface DivingFishMaidleAnswerResult {
+  title: string;
+  artist: string;
+  id: number | string;
+  [key: string]: any;
+}
+
 export interface LXNSBestsResponse {
   standard_total: number;
   dx_total: number;
