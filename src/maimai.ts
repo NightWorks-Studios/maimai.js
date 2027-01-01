@@ -1,7 +1,13 @@
 import { SimpleMemoryCache } from './cache';
 import {
   Area,
+  Course,
   Player,
+  PlayerFrame,
+  PlayerIcon,
+  PlayerNamePlate,
+  PlayerTrophy,
+  RatingTrend,
   PlayerBests,
   PlayerIdentifier,
   PlayerItem,
@@ -27,7 +33,9 @@ import {
   IScoreUpdateProvider,
   ISongProvider,
   LocalProvider,
+  LXNSCollectionType,
   LXNSProvider,
+  LXNSScoreQuery,
   WechatProvider,
   YuzuProvider,
   ArcadeProvider,
@@ -904,5 +912,49 @@ export class MaimaiClient {
   async qrcode(qrcode: string, http_proxy?: string): Promise<PlayerIdentifier> {
     const provider = new ArcadeProvider(http_proxy);
     return await provider.get_identifier(qrcode, this);
+  }
+
+  async heatmap(
+    identifier: PlayerIdentifier,
+    provider: LXNSProvider = new LXNSProvider()
+  ): Promise<Record<string, number>> {
+    return await provider.get_heatmap(identifier, this);
+  }
+
+  async trend(
+    identifier: PlayerIdentifier,
+    provider: LXNSProvider = new LXNSProvider(),
+    version?: number
+  ): Promise<RatingTrend[]> {
+    return await provider.get_trend(identifier, this, version);
+  }
+
+  async score_history(
+    identifier: PlayerIdentifier,
+    query: LXNSScoreQuery,
+    provider: LXNSProvider = new LXNSProvider()
+  ): Promise<Score[]> {
+    return await provider.get_score_history(identifier, query, this);
+  }
+
+  async collection_progress(
+    identifier: PlayerIdentifier,
+    collection_type: LXNSCollectionType,
+    collection_id: number,
+    provider: LXNSProvider = new LXNSProvider()
+  ): Promise<PlayerTrophy | PlayerIcon | PlayerNamePlate | PlayerFrame> {
+    return await provider.get_collection_progress(identifier, collection_type, collection_id, this);
+  }
+
+  async courses(provider: LXNSProvider = new LXNSProvider(), version?: number): Promise<Course[]> {
+    return await provider.get_courses(this, version);
+  }
+
+  async course(
+    course_id: number,
+    provider: LXNSProvider = new LXNSProvider(),
+    version?: number
+  ): Promise<Course> {
+    return await provider.get_course(course_id, this, version);
   }
 }

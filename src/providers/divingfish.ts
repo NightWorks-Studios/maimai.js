@@ -16,6 +16,13 @@ import {
   CurveObject,
   DivingFishProfile,
   DivingFishRankingEntry,
+  DivingFishProxyMeta,
+  DivingFishValidateResult,
+  DivingFishAgreementResult,
+  DivingFishDeviceAuthorizationResponse,
+  DivingFishOAuthTokenResponse,
+  DivingFishDiffData,
+  DivingFishChartStats,
 } from '../models';
 import {
   SongType,
@@ -39,12 +46,59 @@ import {
 } from '../exceptions';
 import { extractCookiesFromSetCookie, safeReadJson, withTimeout } from '../utils/http';
 
+export type DivingFishFilterValue = string | number | boolean | Array<string | number>;
+
 export interface DivingFishRecordsFilter {
-  version?: string;
+  version?: string | string[];
   plate?: string;
-  level_index?: number;
-  type?: 'SD' | 'DX';
-  [key: string]: string | number | undefined;
+  level_index?: number | string | Array<number | string>;
+  difficulty?: number | string | Array<number | string>;
+  type?: 'SD' | 'DX' | 'UTAGE' | string | string[];
+  ds?: number | string;
+  ra?: number | string;
+  achievements?: number | string;
+  dxScore?: number | string;
+  dx_score?: number | string;
+  bpm?: number | string;
+  song_id?: number | string | Array<number | string>;
+  id?: number | string | Array<number | string>;
+  music_id?: number | string | Array<number | string>;
+  title?: string;
+  artist?: string;
+  genre?: string | string[];
+  charter?: string;
+  release_date?: string;
+  level?: string | string[];
+  level_label?: string | string[];
+  rate?: string | string[];
+  fc?: string | string[];
+  fs?: string | string[];
+  is_new?: boolean | string;
+  [key: string]: DivingFishFilterValue | undefined;
+}
+
+export interface DivingFishDeviceAuthParams {
+  client_id: string;
+  client_secret: string;
+  scope?: string | string[];
+  subject_ref?: string;
+  binding_label?: string;
+  handoff?: string;
+}
+
+export interface DivingFishOAuthTokenParams {
+  grant_type: string;
+  client_id: string;
+  client_secret?: string;
+  subject?: string;
+  subject_ref?: string;
+  confirmation_code?: string;
+  device_code?: string;
+  code?: string;
+  redirect_uri?: string;
+  refresh_token?: string;
+  scope?: string | string[];
+  [key: string]: string | string[] | undefined;
 }
 
 export class DivingFishProvider
@@ -58,7 +112,7 @@ export class DivingFishProvider
   private _musicDataEtag?: string;
   private _musicDataCache?: Song[];
   private _chartStatsEtag?: string;
-  private _chartStatsCache?: Record<string, (CurveObject | undefined)[]>;
+  private _chartStatsCache?: DivingFishChartStats;
 
   constructor(options?: string | { developer_token?: string; access_token?: string }) {
     if (typeof options === 'string') {
@@ -96,6 +150,12 @@ export class DivingFishProvider
       : fetch(url, withTimeout({ method: 'POST', ...options }, client._timeout));
   }
 
+  private _fetchPut(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
+    return (client as any)._client?.put
+      ? (client as any)._client.put(url, options)
+      : fetch(url, withTimeout({ method: 'PUT', ...options }, client._timeout));
+  }
+
   private _fetchDelete(client: MaimaiClient, url: string, options?: RequestInit): Promise<Response> {
     return (client as any)._client?.delete
       ? (client as any)._client.delete(url, options)
@@ -115,7 +175,7 @@ export class DivingFishProvider
     return undefined;
   }
 
-  private async _loginForCookie(username: string, password: string, client: MaimaiClient): Promise<string> {
+  async login(username: string, password: string, client: MaimaiClient): Promise<string> {
     const login_resp = await this._fetchPost(client, this.base_url + "login", {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
@@ -127,6 +187,34 @@ export class DivingFishProvider
       return extractCookiesFromSetCookie(login_resp.headers.get("set-cookie"));
     }
     return cookie;
+  }
+
+  private async _loginForCookie(username: string, password: string, client: MaimaiClient): Promise<string> {
+    return this.login(username, password, client);
+  }
+
+  private async _resolveCookie(identifier: PlayerIdentifier, client: MaimaiClient, cookie?: string): Promise<string> {
+    if (cookie && cookie.trim().length > 0) return cookie.trim();
+    if (!identifier.username || typeof identifier.credentials !== 'string') {
+      throw new InvalidPlayerIdentifierError("Username and password (or a session cookie) are required.");
+    }
+    return this._loginForCookie(identifier.username, identifier.credentials, client);
+  }
+
+  private static _buildRecordsQueryString(filters?: DivingFishRecordsFilter): string {
+    if (!filters) return "";
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) {
+        for (const item of v) {
+          params.append(k, String(item));
+        }
+      } else {
+        params.set(k, String(v));
+      }
+    }
+    return params.toString();
   }
 
   static _deser_song(song: any): Song {
@@ -418,26 +506,21 @@ export class DivingFishProvider
     filters?: DivingFishRecordsFilter
   ): Promise<Score[]> {
     const bearer = this._resolveBearerToken(identifier);
+    const qs = DivingFishProvider._buildRecordsQueryString(filters);
+    const recordsUrl = this.base_url + `player/records${qs ? `?${qs}` : ""}`;
     let resp: Response;
 
     if (bearer) {
-      const params = new URLSearchParams();
-      if (filters) {
-        for (const [k, v] of Object.entries(filters)) {
-          if (v !== undefined) params.set(k, String(v));
-        }
-      }
-      const qs = params.toString();
-      resp = await this._fetchGet(client, this.base_url + `player/records${qs ? `?${qs}` : ""}`, {
+      resp = await this._fetchGet(client, recordsUrl, {
         headers: { Authorization: `Bearer ${bearer}` },
       });
     } else if (identifier.username && typeof identifier.credentials === 'string') {
       const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
-      resp = await this._fetchGet(client, this.base_url + "player/records", {
+      resp = await this._fetchGet(client, recordsUrl, {
         headers: { Cookie: cookie },
       });
     } else if (!identifier.username && typeof identifier.credentials === 'string') {
-      resp = await this._fetchGet(client, this.base_url + "player/records", {
+      resp = await this._fetchGet(client, recordsUrl, {
         headers: { "Import-Token": identifier.credentials },
       });
     } else {
@@ -581,13 +664,14 @@ export class DivingFishProvider
     return await this._check_response_player(resp);
   }
 
-  async get_profile(identifier: PlayerIdentifier, client: MaimaiClient): Promise<DivingFishProfile> {
-    if (!identifier.username || typeof identifier.credentials !== 'string') {
-      throw new InvalidPlayerIdentifierError("Username and password are required for /player/profile.");
-    }
-    const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+  async get_profile(
+    identifier: PlayerIdentifier,
+    client: MaimaiClient,
+    cookie?: string
+  ): Promise<DivingFishProfile> {
+    const resolvedCookie = await this._resolveCookie(identifier, client, cookie);
     const resp = await this._fetchGet(client, this.base_url + "player/profile", {
-      headers: { Cookie: cookie },
+      headers: { Cookie: resolvedCookie },
     });
     return await this._check_response_player(resp);
   }
@@ -595,17 +679,85 @@ export class DivingFishProvider
   async update_profile(
     identifier: PlayerIdentifier,
     profile: Partial<DivingFishProfile>,
-    client: MaimaiClient
+    client: MaimaiClient,
+    cookie?: string
   ): Promise<DivingFishProfile> {
-    if (!identifier.username || typeof identifier.credentials !== 'string') {
-      throw new InvalidPlayerIdentifierError("Username and password are required for /player/profile.");
-    }
-    const cookie = await this._loginForCookie(identifier.username, identifier.credentials, client);
+    const resolvedCookie = await this._resolveCookie(identifier, client, cookie);
     const resp = await this._fetchPost(client, this.base_url + "player/profile", {
-      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      headers: { Cookie: resolvedCookie, "Content-Type": "application/json" },
       body: JSON.stringify(profile),
     });
     return await this._check_response_player(resp);
+  }
+
+  async validate_token(
+    identifier: PlayerIdentifier,
+    client: MaimaiClient,
+    cookie?: string
+  ): Promise<DivingFishValidateResult> {
+    const headers: Record<string, string> = cookie
+      ? { Cookie: cookie }
+      : await this._resolveWriteHeaders(identifier, client);
+    const resp = await this._fetchGet(client, this.base_url + "player/validate", { headers });
+    return await this._check_response_player(resp);
+  }
+
+  async get_agreement(
+    identifier: PlayerIdentifier,
+    client: MaimaiClient,
+    cookie?: string
+  ): Promise<DivingFishAgreementResult> {
+    const resolvedCookie = await this._resolveCookie(identifier, client, cookie);
+    const resp = await this._fetchGet(client, this.base_url + "player/agreement", {
+      headers: { Cookie: resolvedCookie },
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async set_agreement(
+    identifier: PlayerIdentifier,
+    accept_agreement: boolean,
+    client: MaimaiClient,
+    cookie?: string
+  ): Promise<{ message: string }> {
+    const resolvedCookie = await this._resolveCookie(identifier, client, cookie);
+    const resp = await this._fetchPost(client, this.base_url + "player/agreement", {
+      headers: { Cookie: resolvedCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ accept_agreement }),
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async refresh_import_token(
+    identifier: PlayerIdentifier,
+    client: MaimaiClient,
+    cookie?: string
+  ): Promise<any> {
+    const resolvedCookie = await this._resolveCookie(identifier, client, cookie);
+    const resp = await this._fetchPut(client, this.base_url + "player/import_token", {
+      headers: { Cookie: resolvedCookie },
+    });
+    return await this._check_response_player(resp);
+  }
+
+  async get_proxy_meta(client: MaimaiClient): Promise<DivingFishProxyMeta> {
+    const resp = await this._fetchGet(client, this.base_url + "proxy_meta");
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+    const { text, json } = await safeReadJson(resp);
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      throw new InvalidJsonError(text || "Invalid proxy_meta response", resp.status);
+    }
+    return json;
+  }
+
+  async get_hot_music(client: MaimaiClient): Promise<Record<string, number>> {
+    const resp = await this._fetchGet(client, this.base_url + "hot_music");
+    if (!resp.ok) throw new MaimaiJsError(`HTTP Error ${resp.status}`, resp.status);
+    const { text, json } = await safeReadJson(resp);
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      throw new InvalidJsonError(text || "Invalid hot_music response", resp.status);
+    }
+    return json;
   }
 
   async get_test_data(client: MaimaiClient): Promise<Score[]> {
@@ -626,7 +778,7 @@ export class DivingFishProvider
     return json;
   }
 
-  async get_curves(client: MaimaiClient): Promise<Record<string, (CurveObject | undefined)[]>> {
+  async get_chart_stats(client: MaimaiClient): Promise<DivingFishChartStats> {
     const reqHeaders: Record<string, string> = {};
     if (this._chartStatsEtag && this._chartStatsCache) {
       reqHeaders["If-None-Match"] = this._chartStatsEtag;
@@ -643,24 +795,165 @@ export class DivingFishProvider
       throw new InvalidJsonError(text || "Invalid chart_stats response", resp.status);
     }
 
-    const result: Record<string, (CurveObject | undefined)[]> = {};
-    for (const [idx, charts] of Object.entries(resp_json.charts)) {
+    const charts: Record<string, (CurveObject | undefined)[]> = {};
+    for (const [idx, chartList] of Object.entries(resp_json.charts)) {
       const idx_int = parseInt(idx, 10);
       const song_type = SongType.fromId(idx_int);
       const key_idx = normalizeSongId(idx_int, song_type);
       const key = `${key_idx}_${song_type.toUpperCase()}`;
 
       // Preserve positional slots (index === level_index) so empty `{}` never shifts higher difficulties
-      result[key] = (charts as any[]).map(c =>
+      charts[key] = (chartList as any[]).map(c =>
         c && Object.keys(c).length > 0 ? DivingFishProvider._deser_curve(c) : undefined
       );
     }
 
+    const diff_data: Record<string, DivingFishDiffData> =
+      resp_json.diff_data && typeof resp_json.diff_data === 'object' ? resp_json.diff_data : {};
+    const stats: DivingFishChartStats = { charts, diff_data };
+
     const etag = resp.headers.get("etag");
     if (etag) {
       this._chartStatsEtag = etag;
-      this._chartStatsCache = result;
+      this._chartStatsCache = stats;
     }
-    return result;
+    return stats;
+  }
+
+  async get_curves(client: MaimaiClient): Promise<Record<string, (CurveObject | undefined)[]>> {
+    const stats = await this.get_chart_stats(client);
+    return stats.charts;
+  }
+
+  // --- OAuth 2.0 / Device Authorization Helpers (auth.diving-fish.com) ---
+
+  static async computeSubjectRef(client_id: string, external_id: string | number): Promise<string> {
+    const input = `${client_id}:${String(external_id).trim()}`;
+    if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto?.subtle) {
+      const data = new TextEncoder().encode(input);
+      const digest = await globalThis.crypto.subtle.digest("SHA-256", data);
+      return Array.from(new Uint8Array(digest))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
+    const nodeCrypto = await import("node:crypto");
+    return nodeCrypto.createHash("sha256").update(input, "utf8").digest("hex");
+  }
+
+  private async _requestOAuth(
+    endpoint: string,
+    formParams: Record<string, string | string[] | undefined>,
+    client?: MaimaiClient
+  ): Promise<any> {
+    const body = new URLSearchParams();
+    for (const [k, v] of Object.entries(formParams)) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) {
+        const joined = v.join(" ").trim();
+        if (joined.length > 0) body.set(k, joined);
+      } else {
+        body.set(k, v);
+      }
+    }
+
+    const url = this.oauth_base_url.replace(/\/+$/, "") + "/" + endpoint.replace(/^\/+/, "");
+    const init: RequestInit = {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    };
+    const resp = client
+      ? await this._fetchPost(client, url, init)
+      : await fetch(url, withTimeout(init, 30000));
+
+    const { text, json } = await safeReadJson(resp);
+    if (resp.ok && json && typeof json === 'object') {
+      return json;
+    }
+
+    const error = typeof json?.error === 'string' ? json.error : "";
+    const desc = typeof json?.error_description === 'string' ? json.error_description : "";
+    const msg = desc || error || text || `Diving-Fish OAuth error (HTTP ${resp.status})`;
+
+    if (resp.status === 429 || error === "slow_down") {
+      throw new RateLimitError(msg, resp.status);
+    }
+    if (error === "invalid_client") {
+      throw new InvalidDeveloperTokenError(msg, resp.status);
+    }
+    if (error === "consent_required" || error === "access_denied" || error === "invalid_scope") {
+      throw new PrivacyLimitationError(msg, resp.status);
+    }
+    if (error === "invalid_grant" || error === "expired_token" || resp.status === 401) {
+      throw new InvalidTokenError(msg, resp.status);
+    }
+    throw new MaimaiJsError(msg, resp.status);
+  }
+
+  async start_device_authorization(
+    params: DivingFishDeviceAuthParams,
+    client?: MaimaiClient
+  ): Promise<DivingFishDeviceAuthorizationResponse> {
+    return await this._requestOAuth(
+      "oauth/device_authorization",
+      {
+        client_id: params.client_id,
+        client_secret: params.client_secret,
+        scope: params.scope ?? "prober.records.read",
+        subject_ref: params.subject_ref,
+        binding_label: params.binding_label,
+        handoff: params.handoff,
+      },
+      client
+    );
+  }
+
+  async exchange_oauth_token(
+    params: DivingFishOAuthTokenParams,
+    client?: MaimaiClient
+  ): Promise<DivingFishOAuthTokenResponse> {
+    return await this._requestOAuth("oauth/token", params, client);
+  }
+
+  async get_on_behalf_of_token(
+    params: {
+      client_id: string;
+      client_secret: string;
+      subject: string;
+      scope?: string | string[];
+    },
+    client?: MaimaiClient
+  ): Promise<DivingFishOAuthTokenResponse> {
+    return await this.exchange_oauth_token(
+      {
+        grant_type: "urn:diving-fish:params:oauth:grant-type:on-behalf-of",
+        client_id: params.client_id,
+        client_secret: params.client_secret,
+        subject: params.subject,
+        scope: params.scope ?? "prober.records.read",
+      },
+      client
+    );
+  }
+
+  async redeem_confirmation_code(
+    params: {
+      client_id: string;
+      client_secret: string;
+      confirmation_code: string;
+      subject_ref: string;
+    },
+    client?: MaimaiClient
+  ): Promise<DivingFishOAuthTokenResponse> {
+    return await this.exchange_oauth_token(
+      {
+        grant_type: "urn:diving-fish:params:oauth:grant-type:confirmation-code",
+        client_id: params.client_id,
+        client_secret: params.client_secret,
+        confirmation_code: params.confirmation_code,
+        subject_ref: params.subject_ref,
+      },
+      client
+    );
   }
 }

@@ -146,6 +146,57 @@ export interface DivingFishProfile {
   [key: string]: any;
 }
 
+export interface DivingFishProxyMeta {
+  diff_labels: string[];
+  version_tags: string[];
+  version_labels: string[];
+  [key: string]: any;
+}
+
+export interface DivingFishValidateResult {
+  message: string;
+  username: string;
+  login_type: string;
+  [key: string]: any;
+}
+
+export interface DivingFishAgreementResult {
+  accept_agreement: boolean;
+  [key: string]: any;
+}
+
+export interface DivingFishDeviceAuthorizationResponse {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete?: string;
+  expires_in: number;
+  interval?: number;
+  [key: string]: any;
+}
+
+export interface DivingFishOAuthTokenResponse {
+  access_token: string;
+  token_type?: string;
+  expires_in?: number;
+  refresh_token?: string;
+  scope?: string;
+  sub?: string;
+  [key: string]: any;
+}
+
+export interface DivingFishDiffData {
+  achievements?: number;
+  dist?: number[];
+  fc_dist?: number[];
+  [key: string]: any;
+}
+
+export interface DivingFishChartStats {
+  charts: Record<string, (CurveObject | undefined)[]>;
+  diff_data: Record<string, DivingFishDiffData>;
+}
+
 export interface LXNSBestsResponse {
   standard_total: number;
   dx_total: number;

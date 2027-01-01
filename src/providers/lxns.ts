@@ -81,6 +81,16 @@ export interface LXNSOAuthTokenParams {
   refresh_token?: string;
 }
 
+export interface LXNSOAuthAuthorizeParams {
+  client_id: string;
+  redirect_uri?: string;
+  scope?: string | string[];
+  state?: string;
+  code_challenge?: string;
+  code_challenge_method?: 'S256' | 'plain';
+}
+
+
 export class LXNSProvider
   implements
     ISongProvider,
@@ -356,7 +366,7 @@ export class LXNSProvider
   }
 
   static async _ser_score(score: Score): Promise<any> {
-    return {
+    const payload: Record<string, any> = {
       id: normalizeSongId(score.id, score.type),
       level_index: score.level_index,
       achievements: score.achievements,
@@ -365,6 +375,10 @@ export class LXNSProvider
       dx_score: score.dx_score,
       type: score.type,
     };
+    if (score.play_time !== undefined) {
+      payload.play_time = score.play_time;
+    }
+    return payload;
   }
 
   private _throw_lxns_error(status: number, code: number | undefined, message: string, isUserAuth = false): never {
@@ -478,12 +492,13 @@ export class LXNSProvider
     return res.songs;
   }
 
-  async get_song(song_id: number, client: MaimaiClient, options: { version?: number; all?: boolean } = {}): Promise<Song> {
+  async get_song(song_id: number, client: MaimaiClient, options: { version?: number; notes?: boolean; all?: boolean } = {}): Promise<Song> {
     if (options.version !== undefined && options.all) {
       throw new MaimaiJsError("LXNS song/{song_id} does not allow both 'version' and 'all=true' simultaneously.");
     }
     const params = new URLSearchParams();
     if (options.version !== undefined) params.set("version", options.version.toString());
+    if (options.notes !== undefined) params.set("notes", String(options.notes));
     if (options.all) params.set("all", "true");
     const qs = params.toString();
     const normId = normalizeSongId(song_id);
@@ -530,6 +545,20 @@ export class LXNSProvider
       body: JSON.stringify(player),
     });
     return await this._check_response_player(resp);
+  }
+
+  async update_user_player(
+    identifier: PlayerIdentifier,
+    player: Record<string, any>,
+    client: MaimaiClient
+  ): Promise<any> {
+    const [url, headers, use_user_api] = await this._build_player_request("", identifier, client);
+    const targetUrl = use_user_api ? url : this.base_url + "api/v0/maimai/player";
+    const resp = await this._fetchPost(client, targetUrl, {
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(player),
+    });
+    return await this._check_response_player(resp, use_user_api);
   }
 
   async get_scores_all(identifier: PlayerIdentifier, client: MaimaiClient): Promise<Score[]> {
@@ -749,7 +778,7 @@ export class LXNSProvider
       headers: { ...headers, "Content-Type": "text/plain" },
       body: html,
     });
-    const resp_json = await this._check_response_player(resp);
+    const resp_json = await this._check_response_player(resp, use_user_api);
     return Array.isArray(resp_json.data)
       ? resp_json.data.map((c: any) => LXNSProvider._deser_score_change(c))
       : [];
@@ -766,7 +795,7 @@ export class LXNSProvider
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ scores: scores_arr }),
     });
-    const resp_json = await this._check_response_player(resp);
+    const resp_json = await this._check_response_player(resp, use_user_api);
     return Array.isArray(resp_json.data)
       ? resp_json.data.map((c: any) => LXNSProvider._deser_score_change(c))
       : [];
@@ -885,6 +914,21 @@ export class LXNSProvider
 
   // --- OAuth 2.0 / OIDC Helpers ---
 
+  build_oauth_authorize_url(params: LXNSOAuthAuthorizeParams): string {
+    const query = new URLSearchParams();
+    query.set("response_type", "code");
+    query.set("client_id", params.client_id);
+    query.set("redirect_uri", params.redirect_uri ?? "urn:ietf:wg:oauth:2.0:oob");
+    if (params.scope !== undefined) {
+      const scopeStr = Array.isArray(params.scope) ? params.scope.join(" ") : params.scope;
+      if (scopeStr.trim().length > 0) query.set("scope", scopeStr.trim());
+    }
+    if (params.state) query.set("state", params.state);
+    if (params.code_challenge) query.set("code_challenge", params.code_challenge);
+    if (params.code_challenge_method) query.set("code_challenge_method", params.code_challenge_method);
+    return `${this.base_url}oauth/authorize?${query.toString()}`;
+  }
+
   async exchange_oauth_token(params: LXNSOAuthTokenParams, client?: MaimaiClient): Promise<any> {
     const resp = client
       ? await this._fetchPost(client, this.base_url + "api/v0/oauth/token", {
@@ -911,17 +955,25 @@ export class LXNSProvider
     return await this._check_response_public(resp);
   }
 
-  async get_user_profile(access_token: string, client: MaimaiClient): Promise<any> {
-    const resp = await this._fetchGet(client, this.base_url + "api/v0/user/profile", {
-      headers: { Authorization: `Bearer ${access_token}` },
-    });
+  async get_user_profile(
+    token: string,
+    client: MaimaiClient,
+    authType: 'bearer' | 'user_token' = 'bearer'
+  ): Promise<any> {
+    const headers: Record<string, string> =
+      authType === 'user_token' ? { "X-User-Token": token } : { Authorization: `Bearer ${token}` };
+    const resp = await this._fetchGet(client, this.base_url + "api/v0/user/profile", { headers });
     return (await this._check_response_player(resp, true)).data;
   }
 
-  async get_user_token(access_token: string, client: MaimaiClient): Promise<any> {
-    const resp = await this._fetchGet(client, this.base_url + "api/v0/user/token", {
-      headers: { Authorization: `Bearer ${access_token}` },
-    });
+  async get_user_token(
+    token: string,
+    client: MaimaiClient,
+    authType: 'bearer' | 'user_token' = 'bearer'
+  ): Promise<any> {
+    const headers: Record<string, string> =
+      authType === 'user_token' ? { "X-User-Token": token } : { Authorization: `Bearer ${token}` };
+    const resp = await this._fetchGet(client, this.base_url + "api/v0/user/token", { headers });
     return (await this._check_response_player(resp, true)).data;
   }
 }
